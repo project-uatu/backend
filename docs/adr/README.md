@@ -31,3 +31,4 @@ an ADR unless they change an architectural contract.
 | [0008: Kubernetes delivery contract and separate Helm chart repository](0008-kubernetes-delivery-contract.md) | Accepted |
 | [0009: GitLab.com and Codeberg connectors](0009-gitlab-codeberg-connectors.md) | Accepted |
 | [0010: Bounded seeded-repository commit history](0010-commit-history.md) | Accepted |
+| [0014: Combined read endpoints for people and projects](0014-combined-read-endpoints.md) | Proposed |
