@@ -215,14 +215,36 @@ defines the contract it relies on:
   `pg_restore`). Workers retry through database outages and leases recover
   interrupted work.
 
-`test/e2e/run.sh` exercises this contract with plain manifests on a throwaway
-kind cluster, or on any cluster with two or more nodes
-(`CONTEXT=<context> IMAGE=<pullable image> test/e2e/run.sh`). It covers
-spread across nodes, hardened security contexts, serialized migrations,
-migration-before-start, rolling update and pod termination, worker crash,
-database outage, connection limits, backup/restore, both database modes and
-no fallback. Lease expiry and stale-token writes are covered by the PostgreSQL
-integration tests (`UATU_TEST_DATABASE_URL`).
+`test/e2e/run.sh` exercises this contract with plain manifests on a dedicated,
+throwaway three-node cluster. It automatically prefers a usable kind/Docker
+setup and falls back to Apple Containers; set `PROVIDER=kind` or
+`PROVIDER=apple-container` to override detection. Existing clusters are left
+untouched and reported as a warning. A name collision fails rather than reusing
+a cluster. The script deletes only the cluster it created, unless `KEEP=1` is
+set, and uses a temporary kubeconfig so your current context is not changed.
+
+Apple Containers 1.8.0 or later defaults to 2 CPUs and 3 GiB of memory per
+node. Override `APPLE_CPUS`, `APPLE_MEMORY`, or the pinned `APPLE_NODE_IMAGE`
+when needed.
+Its cluster uses `--shared-image-store` to run locally built images without a
+registry; use this only on disposable clusters because root on a node can read
+the host's local images. Apple builds use `--progress plain` as a workaround
+for the quiet-mode hang in apple/container#2387. If a script-created cluster
+has no default
+StorageClass, the script installs a pinned local-path provisioner. Kind
+normally provides this already.
+
+To target an existing cluster instead, use
+`CONTEXT=<context> IMAGE=<pullable image> test/e2e/run.sh`. It needs at least
+two nodes and a default StorageClass; the script does not build an image or
+install cluster-wide storage for an existing context.
+
+The suite covers spread across nodes, hardened security contexts, serialized
+migrations, migration-before-start, rolling update and pod termination, worker
+crash, database outage, connection limits, backup/restore, both database modes
+and no fallback. Lease expiry and stale-token writes are covered by the
+PostgreSQL integration tests (`UATU_TEST_DATABASE_URL`). Provider setup and
+cleanup have offline tests in `test/e2e/providers_test.sh`.
 
 ## Development
 

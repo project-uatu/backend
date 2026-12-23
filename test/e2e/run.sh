@@ -1,24 +1,34 @@
 #!/usr/bin/env bash
 # Exercises the Kubernetes runtime contract from docs/adr/0008 on a throwaway
-# multi-node kind cluster. It never touches your current kubectl context and
-# never contacts upstream services.
+# multi-node kind or Apple Containers cluster. Created clusters use an isolated
+# kubeconfig, and the tests never contact contribution sources.
 #
 # Usage: test/e2e/run.sh
 # Environment:
-#   CLUSTER  kind cluster name to create (default uatu-e2e); KEEP=1 keeps it.
-#   CONTEXT  use this existing kubectl context instead of creating a kind
-#            cluster. It needs at least two nodes. Set IMAGE to an image the
-#            cluster can pull; the script does not build or push it.
+#   CLUSTER           dedicated cluster name to create (default uatu-e2e).
+#   PROVIDER          auto (default), kind, or apple-container. Auto prefers a
+#                     usable kind setup, then Apple Containers.
+#   APPLE_CPUS        CPUs per Apple Containers node (default 2).
+#   APPLE_MEMORY      Memory per Apple Containers node (default 3g).
+#   APPLE_NODE_IMAGE  kindest/node image for Apple Containers (pinned by default).
+#   KEEP              KEEP=1 keeps a cluster created by the script.
+#   CONTEXT           use this existing kubectl context instead of creating a
+#                     cluster. It needs at least two nodes and a default
+#                     StorageClass. Set IMAGE to an image the cluster can pull;
+#                     the script does not build, push, or install storage for it.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 CLUSTER="${CLUSTER:-uatu-e2e}"
+PROVIDER="${PROVIDER:-auto}"
+APPLE_CPUS="${APPLE_CPUS:-2}"
+APPLE_MEMORY="${APPLE_MEMORY:-3g}"
+APPLE_NODE_IMAGE="${APPLE_NODE_IMAGE:-docker.io/kindest/node:v1.35.5@sha256:ce977ae6d65918d0b58a5f8b5e940429c2ce42fa3a5619ec2bbc60b949c0ac95}"
+CONTEXT="${CONTEXT:-}"
 EXTERNAL_CLUSTER=0
-if [[ -n "${CONTEXT:-}" ]]; then
+if [[ -n "$CONTEXT" ]]; then
   EXTERNAL_CLUSTER=1
   [[ -n "${IMAGE:-}" ]] || { echo "IMAGE is required with CONTEXT" >&2; exit 2; }
-else
-  CONTEXT="kind-${CLUSTER}"
 fi
 E2E=test/e2e
 IMAGE="${IMAGE:-uatu:e2e}"
@@ -31,44 +41,23 @@ k() { kubectl --context "$CONTEXT" "$@"; }
 # manifest renders a manifest with the image under test.
 manifest() { sed "s#__IMAGE__#$IMAGE#g" "$E2E/manifests/$1"; }
 step() { printf '\n==> %s\n' "$*"; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 db_url() { printf 'postgres://uatu:e2e-only@%s:5432/uatu?sslmode=disable' "$1"; }
 
-cleanup() {
-  local status=$?
-  if [[ $status -ne 0 ]]; then
-    for ns in uatu-bundled uatu-external uatu-nofallback; do
-      k -n "$ns" get pods -o wide 2>/dev/null || true
-    done
-  fi
-  if [[ $created_cluster -eq 1 && "${KEEP:-0}" != 1 ]]; then
-    kind delete cluster --name "$CLUSTER" >/dev/null
-  fi
-  rm -rf "$tmp"
-}
-trap cleanup EXIT
+# shellcheck source=providers.sh
+source "$E2E/providers.sh"
+
+install_cleanup_traps
 
 setup_cluster() {
   if [[ $EXTERNAL_CLUSTER -eq 1 ]]; then
     step "Using existing context $CONTEXT with image $IMAGE"
     [[ "$(k get nodes --no-headers | wc -l | tr -d ' ')" -ge 2 ]] || fail "context needs at least two nodes"
+    ensure_storage
     return
   fi
-  step "Preparing kind cluster $CLUSTER"
-  # Keep kind from changing the user's kubeconfig or current context.
-  export KUBECONFIG="$tmp/kubeconfig"
-  if kind get clusters | grep -qx "$CLUSTER"; then
-    kind export kubeconfig --name "$CLUSTER"
-  else
-    kind create cluster --name "$CLUSTER" --config "$E2E/kind-config.yaml" --wait 120s
-    created_cluster=1
-  fi
-  docker build -q -t "$IMAGE" .
-  docker image inspect "$POSTGRES_IMAGE" >/dev/null 2>&1 || docker pull -q "$POSTGRES_IMAGE"
-  docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE"
-  for image in "$IMAGE" "$POSTGRES_IMAGE" "$CURL_IMAGE"; do
-    kind load docker-image --name "$CLUSTER" "$image" >/dev/null
-  done
+  provider_setup
 }
 
 new_namespace() {
