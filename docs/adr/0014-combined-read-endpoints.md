@@ -80,8 +80,11 @@ Each item contains:
 - `event_count`: distinct current events. An event counts once, whatever the
   number of people or roles involved.
 - `contributor_count`: distinct tracked people.
-- `contributors`: up to 10 people, each with `id` and optional `display_name`,
-  ordered by person ID.
+- `contributors`: the top 10 people by events in that project, each with `id`,
+  optional `display_name` and `event_count`. Ties are ordered by person ID.
+
+A contributor's `event_count` includes shared events, so contributor counts can
+add up to more than the project's `event_count`.
 
 The `page` object also contains `total`, the number of projects that match `q`.
 It is computed with the page and is part of the measurement below.
@@ -91,8 +94,8 @@ still reports its full totals. Ties are ordered by project and then forge.
 
 `GET /v1/projects/contributors` returns the complete contributor list for one
 project. It requires `forge` and `project` as query parameters, because project
-paths contain slashes, and uses `limit` (1 to 100, default 50) and `cursor`. An
-unknown project returns `404`.
+paths contain slashes, and uses `limit` (1 to 100, default 50) and `cursor`. Items
+have the same fields and order as the preview. An unknown project returns `404`.
 
 Both routes count only events linked through current identity assignments, as the
 per-person routes do. Totals can change between pages while collection runs, so
@@ -102,19 +105,30 @@ an item can move, repeat or be missed when sorting by a count.
 
 - Compute results from stored events. Do not add an index or stored totals until
   a measurement shows the need.
-- Measure with synthetic data of 500 people and 1,000,000 current events.
-  The proposed target is a 95th percentile below one second for a page of 100.
+- Organizations range from small teams to large enterprises, so measure with
+  synthetic data at three sizes:
+
+  | Size | People | Current events | Purpose |
+  |---|---|---|---|
+  | Small | 50 | 50,000 | Must meet the target |
+  | Large | 500 | 1,000,000 | Must meet the target |
+  | Stress | 5,000 | 10,000,000 | Shows where computing per request stops working |
+
+- The proposed target is a 95th percentile below one second for a page of 100.
 - Limit each project query to five seconds and return `503` when it is exceeded,
   so that slow reads cannot hold database connections.
-- If the target is missed, try an index first. Stored totals need another
-  accepted ADR.
+- If a required size misses the target, try an index first. Stored totals need
+  another accepted ADR. Clients would not need to change, because the response
+  stays the same.
+- Document the largest size that meets the target.
 
 ## Consequences
 
 - A directory page needs one backend request instead of at least 51, and the
   projects page no longer depends on roster size.
-- Organization event counts can be lower than the totals the frontend shows
-  today, because shared events are counted once. Release notes should say so.
+- Organization event counts can be slightly lower than the totals the frontend
+  shows today. Only co-authored commits currently link one event to several
+  people, mostly on GitLab and Codeberg, because GitHub scans filter by author.
 - Projects with the same path on different forges are listed separately, while
   `project_count` counts them once. Making the per-person routes forge-aware is
   a separate change.
@@ -123,6 +137,8 @@ an item can move, repeat or be missed when sorting by a count.
 - During a rolling update, older replicas reject `include` with `400` and return
   `404` for the new routes. Finish the backend rollout before releasing a client
   that needs them.
+- Contributors are ranked by recorded events, which depend on collection
+  coverage. Clients must not present the order as a measure of performance.
 - No new personal data is stored or exposed. The project list does make it
   easier to see who works on the same project, so it stays behind the operator
   key. Responses contain no emails or logins. Decisions from issue
@@ -138,7 +154,7 @@ an item can move, repeat or be missed when sorting by a count.
 - Test events shared by several people or roles, the same path on two forges,
   superseded events, and events without a project.
 - Test search, totals, every sort and order, ties, cursor reuse with different
-  parameters, the contributor limit, and contributor pagination.
+  parameters, the contributor limit, contributor ranking and pagination.
 - Test invalid parameters, missing credentials and the query time limit.
 - Record the measurement method and results in the implementation pull request.
 - Update `docs/openapi/v1.yaml` and the README. Run the repository's required
