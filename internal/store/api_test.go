@@ -5,6 +5,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -426,4 +427,134 @@ func githubForge(t *testing.T, s *Store) ForgeInstance {
 		t.Fatalf("GitHubForge: %v", err)
 	}
 	return forge
+}
+
+func TestStore_PersonListFieldsMatchPerPersonQueries(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	gitHub := githubForge(t, s)
+	gitLab, err := s.CreateForgeInstance(ctx, "gitlab", "https://gitlab.com")
+	if err != nil {
+		t.Fatalf("CreateForgeInstance: %v", err)
+	}
+	alex := newAssignedPerson(t, s, gitHub, "Alex", "alex")
+	sam := newAssignedPerson(t, s, gitHub, "Sam", "sam")
+	removed := newAssignedPerson(t, s, gitHub, "Removed", "removed")
+	empty := newAssignedPerson(t, s, gitHub, "Empty", "empty")
+
+	saveLinkedEvent(t, s, gitHub, "one", "acme/tools", alex.as("author"), sam.as("co_author"))
+	saveLinkedEvent(t, s, gitHub, "two", "acme/tools", alex.as("author"), alex.as("reviewer"))
+	saveLinkedEvent(t, s, gitLab, "one", "acme/tools", alex.as("author"))
+	saveLinkedEvent(t, s, gitHub, "three", "acme/site", alex.as("author"))
+	saveLinkedEvent(t, s, gitHub, "four", "", alex.as("author"))
+	superseded := saveLinkedEvent(t, s, gitHub, "five", "acme/old", alex.as("author"))
+	if _, err := s.db.Exec(ctx, "UPDATE normalized_events SET is_current = false WHERE id = $1", superseded); err != nil {
+		t.Fatalf("supersede event: %v", err)
+	}
+	saveLinkedEvent(t, s, gitHub, "six", "acme/tools", removed.as("author"))
+	if err := s.UpdatePersonIdentifiers(ctx, removed.person.ID, gitHub.ID, nil,
+		[]APIIdentity{{Kind: identity.KindLogin, Value: "removed"}}); err != nil {
+		t.Fatalf("UpdatePersonIdentifiers(remove): %v", err)
+	}
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, item := range []struct {
+		person assignedPerson
+		source string
+		status string
+		reason string
+	}{
+		{alex, SourceGitHubHistory, "complete", ""},
+		{alex, SourceGitHubCommits, "gap", "limit reached"},
+		{sam, SourceGitHubHistory, "complete", ""},
+	} {
+		if err := s.RecordCoverage(ctx, item.person.person.ID, gitHub.ID, item.source,
+			start, start.AddDate(1, 0, 0), item.status, item.reason, nil); err != nil {
+			t.Fatalf("RecordCoverage: %v", err)
+		}
+	}
+
+	ids := []uuid.UUID{alex.person.ID, sam.person.ID, removed.person.ID, empty.person.ID}
+	counts, err := s.ProjectCountByPerson(ctx, ids)
+	if err != nil {
+		t.Fatalf("ProjectCountByPerson: %v", err)
+	}
+	coverage, err := s.SourceCoverageByPerson(ctx, ids)
+	if err != nil {
+		t.Fatalf("SourceCoverageByPerson: %v", err)
+	}
+	for i, want := range []int64{2, 1, 0, 0} {
+		if got := counts[ids[i]]; got != want {
+			t.Errorf("ProjectCountByPerson(person %d) = %d, want %d", i, got, want)
+		}
+		projects, _, err := s.PersonProjects(ctx, ids[i], nil, nil, "", 500)
+		if err != nil {
+			t.Fatalf("PersonProjects: %v", err)
+		}
+		if got := int64(len(projects)); got != want {
+			t.Errorf("PersonProjects(person %d) returned %d projects, want %d", i, got, want)
+		}
+		single, err := s.PersonSourceCoverage(ctx, ids[i])
+		if err != nil {
+			t.Fatalf("PersonSourceCoverage: %v", err)
+		}
+		if got := coverage[ids[i]]; got == nil || !reflect.DeepEqual(got, single) {
+			t.Errorf("SourceCoverageByPerson(person %d) = %+v, want %+v", i, got, single)
+		}
+	}
+	if got := coverage[alex.person.ID]; len(got) != 2 || got[0].Status != "partial" || got[1].Status != "complete" {
+		t.Errorf("SourceCoverageByPerson(alex) = %+v, want a partial and a complete source", got)
+	}
+}
+
+type assignedPerson struct {
+	person  Person
+	claimID uuid.UUID
+}
+
+func (p assignedPerson) as(role string) EventPersonInput {
+	return EventPersonInput{PersonID: p.person.ID, Role: role, IdentityClaimID: &p.claimID}
+}
+
+func newAssignedPerson(t *testing.T, s *Store, forge ForgeInstance, name, login string) assignedPerson {
+	t.Helper()
+	person, err := s.CreatePerson(t.Context(), &name)
+	if err != nil {
+		t.Fatalf("CreatePerson(%q): %v", name, err)
+	}
+	claim, err := s.ClaimIdentity(t.Context(), IdentityClaimInput{
+		IdentityKey: IdentityKey{ForgeInstanceID: &forge.ID, Kind: string(identity.KindLogin), Value: login, Normalized: login},
+		PersonID:    person.ID, Method: "manual", ReviewedBy: "maintainer", Disposition: "accepted",
+	})
+	if err != nil {
+		t.Fatalf("ClaimIdentity(%q): %v", login, err)
+	}
+	return assignedPerson{person: person, claimID: claim.ID}
+}
+
+// saveLinkedEvent stores one current event for people and returns its ID.
+func saveLinkedEvent(t *testing.T, s *Store, forge ForgeInstance, externalID, project string, people ...EventPersonInput) uuid.UUID {
+	t.Helper()
+	ctx := t.Context()
+	rawID, err := s.SaveRawEvent(ctx, RawEventInput{
+		ForgeInstanceID: forge.ID, ExternalID: externalID, Kind: "commit",
+		Payload: json.RawMessage(`{}`), PayloadSchemaVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("SaveRawEvent(%q): %v", externalID, err)
+	}
+	if err := s.ReplaceNormalizedActions(ctx, rawID, 1, []NormalizedActionInput{{
+		ActionKey: "authored", Kind: "commit_authored", Project: project,
+		OccurredAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+	}}); err != nil {
+		t.Fatalf("ReplaceNormalizedActions(%q): %v", externalID, err)
+	}
+	var eventID uuid.UUID
+	if err := s.db.QueryRow(ctx,
+		"SELECT id FROM normalized_events WHERE raw_event_id = $1 AND is_current", rawID).Scan(&eventID); err != nil {
+		t.Fatalf("load normalized event %q: %v", externalID, err)
+	}
+	if err := s.ReplaceEventPeople(ctx, eventID, people); err != nil {
+		t.Fatalf("ReplaceEventPeople(%q): %v", externalID, err)
+	}
+	return eventID
 }

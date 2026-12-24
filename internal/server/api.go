@@ -33,6 +33,8 @@ type apiStore interface {
 	ListAPIPersons(context.Context, string, uuid.UUID, int) ([]store.APIPerson, bool, error)
 	APIPersonByID(context.Context, uuid.UUID) (store.APIPerson, error)
 	PersonSourceCoverage(context.Context, uuid.UUID) ([]store.APISourceCoverage, error)
+	SourceCoverageByPerson(context.Context, []uuid.UUID) (map[uuid.UUID][]store.APISourceCoverage, error)
+	ProjectCountByPerson(context.Context, []uuid.UUID) (map[uuid.UUID]int64, error)
 	UpdatePersonIdentifiers(context.Context, uuid.UUID, uuid.UUID, []store.APIIdentity, []store.APIIdentity) error
 	EnqueueHistoryWithKey(context.Context, uuid.UUID, uuid.UUID, string) (store.CollectionJob, error)
 	APIJobByID(context.Context, uuid.UUID) (store.APIJob, error)
@@ -48,10 +50,19 @@ type personResponse struct {
 	Sources     []sourceCoverageResponse `json:"sources"`
 }
 
+// personListResponse omits Sources and ProjectCount unless they were requested,
+// so an empty value always means that nothing is recorded.
 type personListResponse struct {
-	ID          uuid.UUID `json:"id"`
-	DisplayName *string   `json:"display_name,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID           uuid.UUID                `json:"id"`
+	DisplayName  *string                  `json:"display_name,omitempty"`
+	CreatedAt    time.Time                `json:"created_at"`
+	Sources      []sourceCoverageResponse `json:"sources,omitzero"`
+	ProjectCount *int64                   `json:"project_count,omitempty"`
+}
+
+type personListFields struct {
+	sources      bool
+	projectCount bool
 }
 
 type sourceCoverageResponse struct {
@@ -118,7 +129,11 @@ func registerAPI(mux *http.ServeMux, s apiStore, logger apiLogger) {
 
 func listPersonsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !allowQueryKeys(w, r, logger, "q", "limit", "cursor") {
+		if !allowQueryKeys(w, r, logger, "q", "limit", "cursor", "include") {
+			return
+		}
+		fields, ok := requestedPersonListFields(w, r, logger)
+		if !ok {
 			return
 		}
 		search, ok := oneQueryValue(w, r, logger, "q", false)
@@ -160,6 +175,11 @@ func listPersonsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 				ID: person.ID, DisplayName: person.DisplayName, CreatedAt: person.CreatedAt,
 			})
 		}
+		if err := addPersonListFields(r.Context(), s, response, fields); err != nil {
+			logger.ErrorContext(r.Context(), "read API person list fields", "request_id", r.Header.Get("X-Request-ID"), "err", err)
+			writeError(w, r, logger, http.StatusInternalServerError, "failed to list persons")
+			return
+		}
 		page := pageMetadata{HasMore: hasMore}
 		if hasMore {
 			page.NextCursor, err = encodePageCursor(apiKeyFromOptions(r), pageCursor{
@@ -172,6 +192,59 @@ func listPersonsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		}
 		writeResponse(w, r, logger, response, &page)
 	}
+}
+
+func requestedPersonListFields(w http.ResponseWriter, r *http.Request, logger apiLogger) (personListFields, bool) {
+	var fields personListFields
+	raw, ok := oneQueryValue(w, r, logger, "include", false)
+	if !ok || raw == "" {
+		return fields, ok
+	}
+	for name := range strings.SplitSeq(raw, ",") {
+		var field *bool
+		switch name {
+		case "sources":
+			field = &fields.sources
+		case "project_count":
+			field = &fields.projectCount
+		}
+		if field == nil || *field {
+			writeError(w, r, logger, http.StatusBadRequest, "include must list sources or project_count at most once")
+			return personListFields{}, false
+		}
+		*field = true
+	}
+	return fields, true
+}
+
+func addPersonListFields(ctx context.Context, s apiStore, people []personListResponse, fields personListFields) error {
+	if len(people) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(people))
+	for _, person := range people {
+		ids = append(ids, person.ID)
+	}
+	if fields.sources {
+		coverage, err := s.SourceCoverageByPerson(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range people {
+			people[i].Sources = toSourceCoverageResponses(coverage[people[i].ID])
+		}
+	}
+	if fields.projectCount {
+		counts, err := s.ProjectCountByPerson(ctx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range people {
+			count := counts[people[i].ID]
+			people[i].ProjectCount = &count
+		}
+	}
+	return nil
 }
 
 func createPersonHandler(s apiStore, logger apiLogger) http.HandlerFunc {
@@ -829,17 +902,21 @@ func optionalTimeRange(w http.ResponseWriter, r *http.Request, logger apiLogger)
 	return &from, &to, true, true
 }
 
-func toPersonResponse(person store.APIPerson, sourceCoverage []store.APISourceCoverage) personResponse {
-	sources := make([]sourceCoverageResponse, 0)
+func toSourceCoverageResponses(sourceCoverage []store.APISourceCoverage) []sourceCoverageResponse {
+	sources := make([]sourceCoverageResponse, 0, len(sourceCoverage))
 	for _, coverage := range sourceCoverage {
 		sources = append(sources, sourceCoverageResponse{
 			Source: coverage.Source, Status: coverage.Status, From: coverage.From,
 			To: coverage.To, GapCount: coverage.GapCount, RecordedAt: coverage.RecordedAt,
 		})
 	}
+	return sources
+}
+
+func toPersonResponse(person store.APIPerson, sourceCoverage []store.APISourceCoverage) personResponse {
 	return personResponse{
 		ID: person.ID, DisplayName: person.DisplayName,
-		CreatedAt: person.CreatedAt, Sources: sources,
+		CreatedAt: person.CreatedAt, Sources: toSourceCoverageResponses(sourceCoverage),
 	}
 }
 
