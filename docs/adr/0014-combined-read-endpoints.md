@@ -1,6 +1,6 @@
 # 0014: Combined read endpoints for people and projects
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-23
 
@@ -10,6 +10,8 @@ Issue: [#37](https://github.com/project-uatu/backend/issues/37) and
 Prerequisites: accepted ADRs [0001](0001-postgresql-backend-scope.md),
 [0004](0004-person-identity-event-model.md) and
 [0007](0007-versioned-person-api.md).
+
+Decision authority: Accepted by the maintainer on 2026-12-24.
 
 ## Context
 
@@ -43,7 +45,7 @@ across the organization.
 
 ## Decision
 
-Proposed for maintainer acceptance. Both parts are read-only, require the
+Both parts are read-only, require the
 operator key, and can be delivered in separate pull requests.
 
 ### Person list fields
@@ -114,7 +116,7 @@ an item can move, repeat or be missed when sorting by a count.
   | Large | 500 | 1,000,000 | Must meet the target |
   | Stress | 5,000 | 10,000,000 | Shows where computing per request stops working |
 
-- The proposed target is a 95th percentile below one second for a page of 100.
+- The target is a 95th percentile below one second for a page of 100.
 - Limit each project query to five seconds and return `503` when it is exceeded,
   so that slow reads cannot hold database connections.
 - If a required size misses the target, try an index first. Stored totals need
