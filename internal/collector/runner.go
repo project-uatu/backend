@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Package collector coordinates durable collection and normalization work.
 package collector
 
 import (

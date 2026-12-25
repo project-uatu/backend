@@ -32,9 +32,12 @@ func (k Key) Validate() error {
 }
 
 const (
-	KindEmail     Kind = "email"
+	// KindEmail identifies an email address identity.
+	KindEmail Kind = "email"
+	// KindAccountID identifies a forge account ID.
 	KindAccountID Kind = "account_id"
-	KindLogin     Kind = "login"
+	// KindLogin identifies a forge login.
+	KindLogin Kind = "login"
 )
 
 // Normalize returns the comparison form for a source identity key.

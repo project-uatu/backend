@@ -35,13 +35,17 @@ type Payload struct {
 
 // Raw event kinds produced by forge connectors.
 const (
-	KindIssue         event.Kind = "issue"
+	// KindIssue identifies an issue raw event.
+	KindIssue event.Kind = "issue"
+	// KindChangeRequest identifies a change request raw event.
 	KindChangeRequest event.Kind = "change_request"
 	// KindChangeRequestMerged records only the merge of a change request whose
 	// opening is not available from the source.
 	KindChangeRequestMerged event.Kind = "change_request_merged"
-	KindReview              event.Kind = "review"
-	KindRelease             event.Kind = "release"
+	// KindReview identifies a review raw event.
+	KindReview event.Kind = "review"
+	// KindRelease identifies a release raw event.
+	KindRelease event.Kind = "release"
 )
 
 // Register adds the forge handlers for source to registry.

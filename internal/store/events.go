@@ -68,10 +68,14 @@ type TimelineEntry struct {
 type TimeBucket string
 
 const (
-	TimeBucketDay   TimeBucket = "day"
-	TimeBucketWeek  TimeBucket = "week"
+	// TimeBucketDay groups timeline counts by UTC day.
+	TimeBucketDay TimeBucket = "day"
+	// TimeBucketWeek groups timeline counts by UTC week.
+	TimeBucketWeek TimeBucket = "week"
+	// TimeBucketMonth groups timeline counts by UTC month.
 	TimeBucketMonth TimeBucket = "month"
-	TimeBucketYear  TimeBucket = "year"
+	// TimeBucketYear groups timeline counts by UTC year.
+	TimeBucketYear TimeBucket = "year"
 )
 
 // TimelineBucket contains a contribution-action count for one UTC time bucket
