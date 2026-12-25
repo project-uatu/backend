@@ -107,9 +107,6 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 	if input.ScanMode == "incremental" && input.Window.From.IsZero() {
 		return CollectionJob{}, errors.New("incremental collection requires a window start")
 	}
-	if input.DueAt.IsZero() {
-		input.DueAt = time.Now().UTC()
-	}
 	if input.MaxAttempts == 0 {
 		input.MaxAttempts = 10
 	}
@@ -180,7 +177,7 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 		INSERT INTO jobs
 			(id, person_id, forge_instance_id, source_key, status, due_at, max_attempts, cursor,
 			 idempotency_key, scan_mode, onboarding_login, window_start, window_end)
-		VALUES ($1, $2, $3, $4, 'queued', $5, $6, '', NULLIF($7, ''), $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, 'queued', COALESCE($5::timestamptz, now()), $6, '', NULLIF($7, ''), $8, $9, $10, $11)
 		ON CONFLICT (person_id, forge_instance_id, source_key)
 			WHERE status IN ('queued', 'running')
 		DO UPDATE SET due_at = LEAST(jobs.due_at, EXCLUDED.due_at),
@@ -191,7 +188,7 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 		  AND jobs.window_start IS NOT DISTINCT FROM EXCLUDED.window_start
 		  AND jobs.window_end = EXCLUDED.window_end
 		RETURNING id, scan_mode, onboarding_login, window_start, window_end, cursor, due_at, attempts, max_attempts`,
-		job.ID, input.PersonID, input.ForgeInstanceID, input.SourceKey, input.DueAt,
+		job.ID, input.PersonID, input.ForgeInstanceID, input.SourceKey, nullableTime(input.DueAt),
 		input.MaxAttempts, input.IdempotencyKey, input.ScanMode, input.OnboardingLogin,
 		nullableTime(input.Window.From),
 		input.Window.To.UTC()).Scan(&job.ID, &job.ScanMode, &job.OnboardingLogin,
