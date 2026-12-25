@@ -998,9 +998,11 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 			if _, err := tx.Exec(ctx, `
 				UPDATE known_repositories SET commit_scanned_through = $5
 				WHERE forge_instance_id = $1 AND person_id = $2
-				  AND repository = ANY($3) AND repository = ANY($4)`,
+				  AND repository = ANY($3) AND repository = ANY($4)
+				  AND ($6 <> 'incremental' OR commit_scanned_through >= $7)`,
 				claim.ForgeInstanceID, claim.PersonID, traversedRepositories,
-				claim.KnownRepositories, claim.Window.To.UTC()); err != nil {
+				claim.KnownRepositories, claim.Window.To.UTC(), claim.ScanMode,
+				claim.Window.From.UTC()); err != nil {
 				return false, fmt.Errorf("record commit scan repository progress: %w", err)
 			}
 		}
@@ -1073,8 +1075,10 @@ func (s *Store) enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobCla
 				SELECT EXISTS (
 					SELECT 1 FROM known_repositories
 					WHERE forge_instance_id = $1 AND person_id = $2
-					  AND repository = ANY($3) AND commit_scanned_through IS NULL)`,
-				claim.ForgeInstanceID, claim.PersonID, selected).Scan(&unscanned); err != nil {
+					  AND repository = ANY($3)
+					  AND (commit_scanned_through IS NULL OR commit_scanned_through < $4))`,
+				claim.ForgeInstanceID, claim.PersonID, selected,
+				completedThrough.Add(-7 * 24 * time.Hour).UTC()).Scan(&unscanned); err != nil {
 				return fmt.Errorf("check commit scan repository progress: %w", err)
 			}
 		}
