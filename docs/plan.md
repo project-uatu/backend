@@ -330,9 +330,9 @@ Dependencies: steps 3 and 6.
 
 Accept an ADR for audited merges/splits, evidence changes and deletion semantics.
 
-Planning status: [ADR 0017](adr/0017-identity-administration.md) proposes the
-identity-administration and re-normalization contract and is awaiting maintainer
-acceptance. Takedown, export/redaction, retention, deletion, backups and public
+Planning status: [ADR 0017](adr/0017-identity-administration.md) is Accepted.
+Identity administration and re-normalization will be implemented in bounded
+changes. Takedown, export/redaction, retention, deletion, backups and public
 profile redistribution require a separate privacy ADR before implementation.
 
 Acceptance:

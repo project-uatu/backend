@@ -1,13 +1,13 @@
 # 0017: Audited identity administration and re-normalization
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-25
 
 Issue: [#10](https://github.com/project-uatu/backend/issues/10)
 
-Decision authority: Proposed for maintainer acceptance. Implementation requires
-this ADR to become Accepted.
+Decision authority: Accepted by the maintainer on 2026-12-25. Implementation
+follows in separate changes after this acceptance.
 
 Prerequisites: [ADR 0004](0004-person-identity-event-model.md),
 [ADR 0007](0007-versioned-person-api.md),
