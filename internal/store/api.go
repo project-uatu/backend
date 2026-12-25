@@ -772,7 +772,7 @@ func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (_ APIJobP
 		return APIJobPage{}, fmt.Errorf("begin API job list: %w", err)
 	}
 	defer func() {
-		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 			listErr = errors.Join(listErr, fmt.Errorf("end API job list: %w", err))
 		}
 	}()
