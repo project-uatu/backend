@@ -36,6 +36,9 @@ type testStore struct {
 	apiJob         store.APIJob
 	createCalls    int
 	jobCalls       int
+	updateCalls    int
+	enqueueCalls   int
+	forgeWrites    int
 	lastForge      store.ForgeInstance
 	queuedKey      string
 	person         uuid.UUID
@@ -107,6 +110,14 @@ func (s *testStore) ProjectCountByPerson(_ context.Context, ids []uuid.UUID) (ma
 func (s *testStore) CreateOnboardedPerson(_ context.Context, forge store.ForgeInstance, displayName, _ string, _ []string) (store.Person, store.CollectionJob, error) {
 	s.createCalls++
 	s.lastForge = forge
+	if s.createErr != nil {
+		return store.Person{}, store.CollectionJob{}, s.createErr
+	}
+	if forge.ID == uuid.Nil {
+		s.forge = forge
+		s.forge.ID = uuid.New()
+		s.forgeWrites++
+	}
 	person := s.createdPerson
 	if person.ID == uuid.Nil {
 		person.ID = uuid.New()
@@ -125,7 +136,7 @@ func (s *testStore) CreateOnboardedPerson(_ context.Context, forge store.ForgeIn
 		job.UpdatedAt = job.CreatedAt
 		s.createdJob = job
 	}
-	return person, job, s.createErr
+	return person, job, nil
 }
 
 func (s *testStore) APIJobByID(_ context.Context, jobID uuid.UUID) (store.APIJob, error) {
@@ -143,24 +154,37 @@ func (s *testStore) APIJobByID(_ context.Context, jobID uuid.UUID) (store.APIJob
 	return job, nil
 }
 
-func (s *testStore) ForgeForHost(_ context.Context, host string) (store.ForgeInstance, store.SourceProfile, error) {
+func (s *testStore) FindForgeForHost(_ context.Context, host string) (store.ForgeInstance, store.SourceProfile, error) {
 	profile, ok := store.ProfileForHost(host)
 	if !ok {
 		return store.ForgeInstance{}, store.SourceProfile{}, store.ErrUnknownForge
 	}
 	if s.forge.ID == uuid.Nil {
-		s.forge.ID = uuid.New()
+		return store.ForgeInstance{}, profile, store.ErrNotFound
 	}
 	forge := s.forge
 	forge.Provider, forge.BaseURL = profile.Provider, profile.BaseURL
 	return forge, profile, nil
 }
 
-func (s *testStore) UpdatePersonIdentifiers(context.Context, uuid.UUID, uuid.UUID, []store.APIIdentity, []store.APIIdentity) error {
-	return s.identifiersErr
+func (s *testStore) UpdatePersonIdentifiersForForge(_ context.Context, _ uuid.UUID, forge store.ForgeInstance, _, _ []store.APIIdentity) error {
+	s.updateCalls++
+	if s.identifiersErr != nil {
+		return s.identifiersErr
+	}
+	if forge.ID == uuid.Nil {
+		s.forge = forge
+		s.forge.ID = uuid.New()
+		s.forgeWrites++
+	}
+	return nil
 }
 
 func (s *testStore) EnqueueHistoryWithKey(_ context.Context, personID, _ uuid.UUID, key string) (store.CollectionJob, error) {
+	s.enqueueCalls++
+	if s.enqueueErr != nil {
+		return store.CollectionJob{}, s.enqueueErr
+	}
 	s.queuedKey = key
 	job := s.createdJob
 	if job.ID == uuid.Nil {
@@ -169,7 +193,7 @@ func (s *testStore) EnqueueHistoryWithKey(_ context.Context, personID, _ uuid.UU
 		job.SourceKey = store.SourceGitHubHistory
 		s.createdJob = job
 	}
-	return job, s.enqueueErr
+	return job, nil
 }
 
 func TestHandler_activity(t *testing.T) {
@@ -429,7 +453,7 @@ func TestHandler_syncPersonRequiresOneIdempotencyKey(t *testing.T) {
 }
 
 func TestHandler_syncPersonQueuesJob(t *testing.T) {
-	s := &testStore{}
+	s := &testStore{forge: store.ForgeInstance{ID: uuid.New()}}
 	personID := uuid.New()
 	req := httptest.NewRequest(http.MethodPost, "/v1/persons/"+personID.String()+"/sync", nil)
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
@@ -451,7 +475,7 @@ func TestHandler_syncPersonMapsUnavailableOnboardingTargetToConflict(t *testing.
 	req := httptest.NewRequest(http.MethodPost, "/v1/persons/"+uuid.NewString()+"/sync", nil)
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
 	req.Header.Set("Idempotency-Key", "sync-request-no-target")
-	s := &testStore{enqueueErr: store.ErrOnboardingTargetUnavailable}
+	s := &testStore{forge: store.ForgeInstance{ID: uuid.New()}, enqueueErr: store.ErrOnboardingTargetUnavailable}
 	res := httptest.NewRecorder()
 	NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
 	if res.Code != http.StatusConflict {
@@ -484,7 +508,7 @@ func TestHandler_syncPersonMapsEnqueueConflicts(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/persons/"+uuid.NewString()+"/sync", nil)
 			req.Header.Set("Authorization", "Bearer "+testAPIKey)
 			req.Header.Set("Idempotency-Key", "sync-request-conflict")
-			s := &testStore{enqueueErr: tt.err}
+			s := &testStore{forge: store.ForgeInstance{ID: uuid.New()}, enqueueErr: tt.err}
 			res := httptest.NewRecorder()
 			NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
 			if res.Code != http.StatusConflict {
@@ -831,6 +855,110 @@ func TestHandler_listPersonsInclude(t *testing.T) {
 			}
 			if s.fieldCalls != tt.fieldCalls {
 				t.Errorf("GET %s field queries = %d, want %d", path, s.fieldCalls, tt.fieldCalls)
+			}
+		})
+	}
+}
+
+func TestHandler_createPersonRejectionLeavesNoState(t *testing.T) {
+	tests := []struct {
+		name            string
+		body            string
+		createErr       error
+		wantStatus      int
+		wantCreateCalls int
+	}{
+		{name: "invalid login", body: `{"login":"jane.doe"}`, wantStatus: http.StatusBadRequest},
+		{name: "invalid email", body: `{"login":"octocat","emails":["not-an-email"]}`, wantStatus: http.StatusBadRequest},
+		{name: "unknown forge", body: `{"forge":"git.example.com","login":"octocat"}`, wantStatus: http.StatusBadRequest},
+		{name: "identity conflict", body: `{"login":"octocat"}`, createErr: store.ErrIdentityConflict, wantStatus: http.StatusConflict, wantCreateCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &testStore{createErr: tt.createErr}
+			req := httptest.NewRequest(http.MethodPost, "/v1/persons", strings.NewReader(tt.body))
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			req.Header.Set("Content-Type", "application/json")
+			res := httptest.NewRecorder()
+			NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
+			if res.Code != tt.wantStatus {
+				t.Fatalf("POST /v1/persons status = %d, want %d: %s", res.Code, tt.wantStatus, res.Body.String())
+			}
+			if s.createCalls != tt.wantCreateCalls {
+				t.Errorf("create calls = %d, want %d", s.createCalls, tt.wantCreateCalls)
+			}
+			if s.forgeWrites != 0 || s.createdPerson.ID != uuid.Nil || s.createdJob.ID != uuid.Nil {
+				t.Errorf("rejected create persisted state: forge writes = %d, person = %s, job = %s; want none",
+					s.forgeWrites, s.createdPerson.ID, s.createdJob.ID)
+			}
+		})
+	}
+}
+
+func TestHandler_patchPersonRejectionLeavesNoState(t *testing.T) {
+	tests := []struct {
+		name            string
+		body            string
+		identifiersErr  error
+		wantStatus      int
+		wantUpdateCalls int
+	}{
+		{name: "invalid login", body: `{"add":[{"kind":"login","value":"jane.doe"}]}`, wantStatus: http.StatusBadRequest},
+		{name: "same identifier added and removed", body: `{"add":[{"kind":"login","value":"octocat"}],"remove":[{"kind":"login","value":"octocat"}]}`, wantStatus: http.StatusBadRequest},
+		{name: "identity conflict", body: `{"add":[{"kind":"login","value":"octocat"}]}`, identifiersErr: store.ErrIdentityConflict, wantStatus: http.StatusConflict, wantUpdateCalls: 1},
+		{name: "missing person", body: `{"add":[{"kind":"login","value":"octocat"}]}`, identifiersErr: store.ErrNotFound, wantStatus: http.StatusNotFound, wantUpdateCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &testStore{identifiersErr: tt.identifiersErr}
+			req := httptest.NewRequest(http.MethodPatch, "/v1/persons/"+uuid.NewString(), strings.NewReader(tt.body))
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			req.Header.Set("Content-Type", "application/json")
+			res := httptest.NewRecorder()
+			NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
+			if res.Code != tt.wantStatus {
+				t.Fatalf("PATCH /v1/persons status = %d, want %d: %s", res.Code, tt.wantStatus, res.Body.String())
+			}
+			if s.updateCalls != tt.wantUpdateCalls {
+				t.Errorf("update calls = %d, want %d", s.updateCalls, tt.wantUpdateCalls)
+			}
+			if s.forgeWrites != 0 {
+				t.Errorf("forge writes = %d, want zero for rejected PATCH", s.forgeWrites)
+			}
+		})
+	}
+}
+
+func TestHandler_syncPersonRejectionLeavesNoState(t *testing.T) {
+	tests := []struct {
+		name             string
+		forge            store.ForgeInstance
+		enqueueErr       error
+		body             string
+		wantStatus       int
+		wantEnqueueCalls int
+	}{
+		{name: "known forge has no stored instance", wantStatus: http.StatusConflict},
+		{name: "store rejection", forge: store.ForgeInstance{ID: uuid.New()}, enqueueErr: store.ErrOnboardingTargetUnavailable, wantStatus: http.StatusConflict, wantEnqueueCalls: 1},
+		{name: "request body", forge: store.ForgeInstance{ID: uuid.New()}, body: "unexpected", wantStatus: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &testStore{forge: tt.forge, enqueueErr: tt.enqueueErr}
+			req := httptest.NewRequest(http.MethodPost, "/v1/persons/"+uuid.NewString()+"/sync", strings.NewReader(tt.body))
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			req.Header.Set("Idempotency-Key", "sync-request-1")
+			res := httptest.NewRecorder()
+			NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
+			if res.Code != tt.wantStatus {
+				t.Fatalf("POST /sync status = %d, want %d: %s", res.Code, tt.wantStatus, res.Body.String())
+			}
+			if s.enqueueCalls != tt.wantEnqueueCalls {
+				t.Errorf("enqueue calls = %d, want %d", s.enqueueCalls, tt.wantEnqueueCalls)
+			}
+			if s.forgeWrites != 0 || s.createdJob.ID != uuid.Nil || s.queuedKey != "" {
+				t.Errorf("rejected sync persisted state: forge writes = %d, job = %s, key = %q; want none",
+					s.forgeWrites, s.createdJob.ID, s.queuedKey)
 			}
 		})
 	}

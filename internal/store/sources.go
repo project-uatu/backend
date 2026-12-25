@@ -90,7 +90,8 @@ func accountSourceKeys() []string {
 	return keys
 }
 
-// ForgeForHost returns the forge instance and profile for an enabled host.
+// ForgeForHost returns the forge instance and profile for an enabled host,
+// creating the forge instance when it does not exist yet.
 func (s *Store) ForgeForHost(ctx context.Context, host string) (ForgeInstance, SourceProfile, error) {
 	profile, ok := ProfileForHost(host)
 	if !ok {
@@ -100,6 +101,28 @@ func (s *Store) ForgeForHost(ctx context.Context, host string) (ForgeInstance, S
 	if err != nil {
 		return ForgeInstance{}, SourceProfile{}, fmt.Errorf("load %s forge: %w", profile.Host, err)
 	}
+	return forge, profile, nil
+}
+
+// FindForgeForHost returns the stored forge instance and profile for an enabled
+// host. It returns ErrNotFound when the host is enabled but has no stored instance.
+func (s *Store) FindForgeForHost(ctx context.Context, host string) (ForgeInstance, SourceProfile, error) {
+	profile, ok := ProfileForHost(host)
+	if !ok {
+		return ForgeInstance{}, SourceProfile{}, ErrUnknownForge
+	}
+	var forge ForgeInstance
+	err := s.db.QueryRow(ctx, `
+		SELECT id, created_at FROM forge_instances
+		WHERE provider = $1 AND base_url = $2`, profile.Provider, profile.BaseURL).
+		Scan(&forge.ID, &forge.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ForgeInstance{}, profile, ErrNotFound
+	}
+	if err != nil {
+		return ForgeInstance{}, SourceProfile{}, fmt.Errorf("load %s forge: %w", profile.Host, err)
+	}
+	forge.Provider, forge.BaseURL = profile.Provider, profile.BaseURL
 	return forge, profile, nil
 }
 

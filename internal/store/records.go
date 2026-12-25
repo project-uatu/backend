@@ -132,11 +132,15 @@ var ErrIdentityConflict = errors.New("identity is assigned to another person")
 
 // CreateForgeInstance creates a forge instance or returns its existing record.
 func (s *Store) CreateForgeInstance(ctx context.Context, provider, baseURL string) (ForgeInstance, error) {
+	return createForgeInstance(ctx, s.db, provider, baseURL)
+}
+
+func createForgeInstance(ctx context.Context, q rowQuerier, provider, baseURL string) (ForgeInstance, error) {
 	if provider == "" || baseURL == "" {
 		return ForgeInstance{}, errors.New("forge provider and base URL are required")
 	}
 	instance := ForgeInstance{ID: uuid.New(), Provider: provider, BaseURL: baseURL}
-	err := s.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		INSERT INTO forge_instances (id, provider, base_url)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (provider, base_url)

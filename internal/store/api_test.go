@@ -558,3 +558,53 @@ func saveLinkedEvent(t *testing.T, s *Store, forge ForgeInstance, externalID, pr
 	}
 	return eventID
 }
+
+func TestStore_FindForgeForHostDoesNotCreate(t *testing.T) {
+	s := testStore(t)
+	_, _, err := s.FindForgeForHost(t.Context(), "gitlab.com")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindForgeForHost missing forge error = %v, want ErrNotFound", err)
+	}
+	if got := countRows(t, s, "SELECT count(*) FROM forge_instances"); got != 0 {
+		t.Errorf("forge rows after read-only lookup = %d, want 0", got)
+	}
+}
+
+func TestStore_APIRejectedRequestsRollBackNewForge(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	github := ForgeInstance{Provider: "github", BaseURL: "https://github.com"}
+	_, _, err := s.CreateOnboardedPerson(ctx, github, "", "octocat", []string{"not-an-email"})
+	if err == nil {
+		t.Fatal("CreateOnboardedPerson with invalid email error = nil, want rejection")
+	}
+	if got := countRows(t, s, "SELECT count(*) FROM forge_instances"); got != 0 {
+		t.Errorf("forge rows after rejected create = %d, want 0", got)
+	}
+	if got := countRows(t, s, "SELECT count(*) FROM persons"); got != 0 {
+		t.Errorf("person rows after rejected create = %d, want 0", got)
+	}
+
+	github, err = s.GitHubForge(ctx)
+	if err != nil {
+		t.Fatalf("GitHubForge: %v", err)
+	}
+	person, _, err := s.CreateOnboardedPerson(ctx, github, "", "octocat", nil)
+	if err != nil {
+		t.Fatalf("CreateOnboardedPerson(valid): %v", err)
+	}
+	identityKeysBefore := countRows(t, s, "SELECT count(*) FROM identity_keys")
+	gitlab := ForgeInstance{Provider: "gitlab", BaseURL: "https://gitlab.com"}
+	err = s.UpdatePersonIdentifiersForForge(ctx, person.ID, gitlab, []APIIdentity{{
+		Kind: identity.KindEmail, Value: "not-an-email",
+	}}, nil)
+	if err == nil {
+		t.Fatal("UpdatePersonIdentifiersForForge with invalid email error = nil, want rejection")
+	}
+	if got := countRows(t, s, "SELECT count(*) FROM forge_instances WHERE provider = 'gitlab'"); got != 0 {
+		t.Errorf("GitLab forge rows after rejected PATCH = %d, want 0", got)
+	}
+	if got := countRows(t, s, "SELECT count(*) FROM identity_keys"); got != identityKeysBefore {
+		t.Errorf("identity keys after rejected PATCH = %d, want %d", got, identityKeysBefore)
+	}
+}

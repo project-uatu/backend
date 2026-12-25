@@ -28,14 +28,14 @@ const maxRequestBody = 64 << 10
 
 type apiStore interface {
 	historyStore
-	ForgeForHost(context.Context, string) (store.ForgeInstance, store.SourceProfile, error)
+	FindForgeForHost(context.Context, string) (store.ForgeInstance, store.SourceProfile, error)
 	CreateOnboardedPerson(context.Context, store.ForgeInstance, string, string, []string) (store.Person, store.CollectionJob, error)
 	ListAPIPersons(context.Context, string, uuid.UUID, int) ([]store.APIPerson, bool, error)
 	APIPersonByID(context.Context, uuid.UUID) (store.APIPerson, error)
 	PersonSourceCoverage(context.Context, uuid.UUID) ([]store.APISourceCoverage, error)
 	SourceCoverageByPerson(context.Context, []uuid.UUID) (map[uuid.UUID][]store.APISourceCoverage, error)
 	ProjectCountByPerson(context.Context, []uuid.UUID) (map[uuid.UUID]int64, error)
-	UpdatePersonIdentifiers(context.Context, uuid.UUID, uuid.UUID, []store.APIIdentity, []store.APIIdentity) error
+	UpdatePersonIdentifiersForForge(context.Context, uuid.UUID, store.ForgeInstance, []store.APIIdentity, []store.APIIdentity) error
 	EnqueueHistoryWithKey(context.Context, uuid.UUID, uuid.UUID, string) (store.CollectionJob, error)
 	APIJobByID(context.Context, uuid.UUID) (store.APIJob, error)
 	ActivityPage(context.Context, store.ActivityFilter) (store.ActivityPage, error)
@@ -394,7 +394,7 @@ func patchPersonHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 				return
 			}
 		}
-		if err := s.UpdatePersonIdentifiers(r.Context(), personID, forge.ID, add, remove); errors.Is(err, store.ErrNotFound) {
+		if err := s.UpdatePersonIdentifiersForForge(r.Context(), personID, forge, add, remove); errors.Is(err, store.ErrNotFound) {
 			writeError(w, r, logger, http.StatusNotFound, "person not found")
 			return
 		} else if errors.Is(err, store.ErrOnboardingResolutionPending) {
@@ -461,6 +461,10 @@ func syncPersonHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		}
 		forge, _, ok := requestedForge(w, r, s, logger, host)
 		if !ok {
+			return
+		}
+		if forge.ID == uuid.Nil {
+			writeError(w, r, logger, http.StatusConflict, "account resolution target is unavailable")
 			return
 		}
 		job, err := s.EnqueueHistoryWithKey(r.Context(), personID, forge.ID, key)
@@ -944,10 +948,13 @@ func requestedForge(w http.ResponseWriter, r *http.Request, s apiStore, logger a
 	if host == "" {
 		host = defaultForgeHost
 	}
-	forge, profile, err := s.ForgeForHost(r.Context(), host)
+	forge, profile, err := s.FindForgeForHost(r.Context(), host)
 	if errors.Is(err, store.ErrUnknownForge) {
 		writeError(w, r, logger, http.StatusBadRequest, "forge is not supported")
 		return store.ForgeInstance{}, store.SourceProfile{}, false
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return store.ForgeInstance{Provider: profile.Provider, BaseURL: profile.BaseURL}, profile, true
 	}
 	if err != nil {
 		logger.ErrorContext(r.Context(), "load forge", "request_id", r.Header.Get("X-Request-ID"), "forge", host, "err", err)

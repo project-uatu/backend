@@ -94,18 +94,10 @@ var ErrOnboardingResolutionPending = errors.New("account resolution is pending")
 
 // CreateOnboardedPerson creates a person, assigns submitted identifiers, and queues
 // account resolution and the initial history backfill on one forge atomically.
+// A missing forge is created in the same transaction so rejected requests leave no metadata behind.
 func (s *Store) CreateOnboardedPerson(ctx context.Context, forge ForgeInstance, displayName, login string, emails []string) (person Person, job CollectionJob, createErr error) {
 	if login == "" {
 		return Person{}, CollectionJob{}, errors.New("login is required")
-	}
-	profile, err := profileForForge(ctx, s.db, forge.ID)
-	if err != nil {
-		return Person{}, CollectionJob{}, err
-	}
-	for _, email := range emails {
-		if _, err := identity.Normalize(profile.Provider, identity.KindEmail, email); err != nil {
-			return Person{}, CollectionJob{}, fmt.Errorf("invalid email identity: %w", err)
-		}
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -114,6 +106,21 @@ func (s *Store) CreateOnboardedPerson(ctx context.Context, forge ForgeInstance, 
 	defer rollbackTx(ctx, tx, "person onboarding", &createErr)
 	if err := lockEventIdentityChanges(ctx, tx); err != nil {
 		return Person{}, CollectionJob{}, err
+	}
+	if forge.ID == uuid.Nil {
+		forge, err = createForgeInstance(ctx, tx, forge.Provider, forge.BaseURL)
+		if err != nil {
+			return Person{}, CollectionJob{}, err
+		}
+	}
+	profile, err := profileForForge(ctx, tx, forge.ID)
+	if err != nil {
+		return Person{}, CollectionJob{}, err
+	}
+	for _, email := range emails {
+		if _, err := identity.Normalize(profile.Provider, identity.KindEmail, email); err != nil {
+			return Person{}, CollectionJob{}, fmt.Errorf("invalid email identity: %w", err)
+		}
 	}
 	person = Person{ID: uuid.New()}
 	if displayName != "" {
@@ -272,8 +279,14 @@ func claimAPIIdentity(ctx context.Context, tx pgx.Tx, provider string, forgeID, 
 
 // UpdatePersonIdentifiers applies audited additions and removals and queues
 // affected raw events for re-normalization in the same transaction.
-func (s *Store) UpdatePersonIdentifiers(ctx context.Context, personID, forgeID uuid.UUID, add, remove []APIIdentity) (updateErr error) {
-	if personID == uuid.Nil || forgeID == uuid.Nil {
+func (s *Store) UpdatePersonIdentifiers(ctx context.Context, personID, forgeID uuid.UUID, add, remove []APIIdentity) error {
+	return s.UpdatePersonIdentifiersForForge(ctx, personID, ForgeInstance{ID: forgeID}, add, remove)
+}
+
+// UpdatePersonIdentifiersForForge applies identifier changes using a forge
+// instance, creating a missing forge in the same transaction as the update.
+func (s *Store) UpdatePersonIdentifiersForForge(ctx context.Context, personID uuid.UUID, forge ForgeInstance, add, remove []APIIdentity) (updateErr error) {
+	if personID == uuid.Nil || (forge.ID == uuid.Nil && (forge.Provider == "" || forge.BaseURL == "")) {
 		return errors.New("identifier update requires a person and forge")
 	}
 	tx, err := s.db.Begin(ctx)
@@ -284,6 +297,13 @@ func (s *Store) UpdatePersonIdentifiers(ctx context.Context, personID, forgeID u
 	if err := lockEventIdentityChanges(ctx, tx); err != nil {
 		return err
 	}
+	if forge.ID == uuid.Nil {
+		forge, err = createForgeInstance(ctx, tx, forge.Provider, forge.BaseURL)
+		if err != nil {
+			return err
+		}
+	}
+	forgeID := forge.ID
 	profile, err := profileForForge(ctx, tx, forgeID)
 	if err != nil {
 		return err
