@@ -174,6 +174,12 @@ Migration `009` rebuilds one key and adds two indexes for the project list.
 Collection and API reads wait while it runs: about one second for one million
 events.
 
+Coverage gap reasons never name a repository, so a repository that later became
+private is not exposed through `gap_reason`; the number of gaps still shows how
+many repositories were skipped. Migration `010` removes repository names from
+reasons stored by earlier releases. A replica still running the previous
+release during a rolling update can record a named reason until it is replaced.
+
 `serve` and `collect` do not change the database schema. Run `uatu migrate`
 once before starting or upgrading them; they refuse to start against a schema
 that lacks a migration they need. Concurrent `migrate` runs are serialized by a

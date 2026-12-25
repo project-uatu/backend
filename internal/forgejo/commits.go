@@ -134,7 +134,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendForgejoCommitGap(request, repository, &report); err != nil {
+		if err := appendForgejoCommitGap(request, &report); err != nil {
 			return event.Page{}, report, err
 		}
 		advanceForgejoCommitRepository(&cursor)
@@ -202,7 +202,7 @@ func (c *CommitConnector) verifyRepository(
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendForgejoCommitGap(request, repository, report); err != nil {
+		if err := appendForgejoCommitGap(request, report); err != nil {
 			return false, "", err
 		}
 		advanceForgejoCommitRepository(cursor)
@@ -222,7 +222,7 @@ func (c *CommitConnector) verifyRepository(
 		return false, "", fmt.Errorf("decode Codeberg repository: %w", err)
 	}
 	if repo.ID <= 0 || repo.Private || repo.Fork || repo.FullName != repository {
-		if err := appendForgejoCommitGap(request, repository, report); err != nil {
+		if err := appendForgejoCommitGap(request, report); err != nil {
 			return false, "", err
 		}
 		advanceForgejoCommitRepository(cursor)
@@ -271,9 +271,9 @@ func buildForgejoCommit(request event.PageRequest, repository string, repository
 	}, true, nil
 }
 
-func appendForgejoCommitGap(request event.PageRequest, repository string, report *event.FetchReport) error {
+func appendForgejoCommitGap(request event.PageRequest, report *event.FetchReport) error {
 	gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-		fmt.Sprintf("repository is unavailable, not public, or a fork: %s", repository), true)
+		"repository is unavailable, not public, or a fork", true)
 	if err != nil {
 		return err
 	}

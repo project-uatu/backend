@@ -116,6 +116,11 @@ func testCommitConnectorSkipsRepository(t *testing.T, metadata string) {
 	if !page.Done || len(page.Events) != 0 || len(report.Gaps) != 1 {
 		t.Errorf("page = %+v, report gaps = %+v; want done, no events, one gap", page, report.Gaps)
 	}
+	for _, gap := range report.Gaps {
+		if strings.Contains(gap.Reason, "org/app") {
+			t.Errorf("gap reason %q names the repository", gap.Reason)
+		}
+	}
 }
 
 func TestBuildGitHubCommit_acceptsRootCommitAndRejectsMissingParents(t *testing.T) {
