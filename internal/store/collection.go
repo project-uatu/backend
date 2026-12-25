@@ -85,14 +85,15 @@ type JobClaim struct {
 
 // NormalizationClaim owns one raw event normalization attempt.
 type NormalizationClaim struct {
-	RawEventID        uuid.UUID
-	NormalizerVersion int
-	Attempts          int
-	MaxAttempts       int
-	Owner             string
-	Token             uuid.UUID
-	LeaseExpiry       time.Time
-	Event             event.RawEvent
+	RawEventID          uuid.UUID
+	NormalizerVersion   int
+	Attempts            int
+	MaxAttempts         int
+	Owner               string
+	Token               uuid.UUID
+	LeaseExpiry         time.Time
+	Event               event.RawEvent
+	IdentityOperationID uuid.UUID
 }
 
 // QuotaReservation describes a shared upstream request allowance.

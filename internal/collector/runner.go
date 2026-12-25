@@ -25,6 +25,10 @@ const (
 	permanentNormalizationReason = "normalization failed permanently"
 )
 
+type identityNormalizationWork interface {
+	ClaimIdentityNormalizationJob(context.Context, string, time.Duration) (store.NormalizationClaim, bool, error)
+}
+
 type durableWork interface {
 	ClaimCollectionJobForSources(context.Context, string, time.Duration, []string) (store.JobClaim, bool, error)
 	RenewCollectionLease(context.Context, store.JobClaim, time.Duration) error
@@ -160,6 +164,15 @@ func (r *Runner) RunOnce(ctx context.Context) (bool, error) {
 			ctx, r.options.Owner, version, r.options.LeaseDuration)
 		if err != nil {
 			return false, fmt.Errorf("claim normalization work: %w", err)
+		}
+		if found {
+			return true, r.processNormalization(ctx, normalization)
+		}
+	}
+	if work, ok := r.store.(identityNormalizationWork); ok {
+		normalization, found, err := work.ClaimIdentityNormalizationJob(ctx, r.options.Owner, r.options.LeaseDuration)
+		if err != nil {
+			return false, fmt.Errorf("claim identity normalization job: %w", err)
 		}
 		if found {
 			return true, r.processNormalization(ctx, normalization)

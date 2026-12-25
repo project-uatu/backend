@@ -41,17 +41,18 @@ type IdentityOperationInput struct {
 
 // IdentityOperation is the durable audit record for an identity operation.
 type IdentityOperation struct {
-	ID             uuid.UUID
-	Kind           string
-	PersonID       uuid.UUID
-	TargetPersonID uuid.UUID
-	IdempotencyKey string
-	Actor          string
-	RequestID      string
-	Evidence       json.RawMessage
-	Result         json.RawMessage
-	CreatedAt      time.Time
-	requestHash    string
+	ID                uuid.UUID
+	Kind              string
+	PersonID          uuid.UUID
+	TargetPersonID    uuid.UUID
+	IdempotencyKey    string
+	Actor             string
+	RequestID         string
+	Evidence          json.RawMessage
+	Result            json.RawMessage
+	CreatedAt         time.Time
+	NormalizerVersion int
+	requestHash       string
 }
 
 // IdentityOperationResult is the stored result of an operation. Replayed is
@@ -72,14 +73,14 @@ type identityOperationScanner interface {
 
 const identityOperationColumns = `
 	id, kind, person_id, COALESCE(target_person_id, '00000000-0000-0000-0000-000000000000'),
-	idempotency_key, request_hash, actor, request_id, evidence, result, created_at`
+	idempotency_key, request_hash, actor, request_id, evidence, result, created_at, normalizer_version`
 
 func scanIdentityOperation(row identityOperationScanner) (IdentityOperation, error) {
 	var operation IdentityOperation
 	var evidence, result []byte
 	if err := row.Scan(&operation.ID, &operation.Kind, &operation.PersonID, &operation.TargetPersonID,
 		&operation.IdempotencyKey, &operation.requestHash, &operation.Actor, &operation.RequestID,
-		&evidence, &result, &operation.CreatedAt); err != nil {
+		&evidence, &result, &operation.CreatedAt, &operation.NormalizerVersion); err != nil {
 		return IdentityOperation{}, err
 	}
 	operation.Evidence = append(json.RawMessage(nil), evidence...)
@@ -226,19 +227,22 @@ func (s *Store) ExecuteIdentityOperation(
 		Evidence: append(json.RawMessage(nil), input.Evidence...),
 		Result:   json.RawMessage(`{}`), requestHash: requestHash,
 	}
+	if err := tx.QueryRow(ctx, `SELECT nextval('identity_normalizer_version_seq')`).Scan(&operation.NormalizerVersion); err != nil {
+		return IdentityOperationResult{}, fmt.Errorf("allocate identity normalization version: %w", err)
+	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO identity_operations
 			(id, kind, person_id, target_person_id, idempotency_key, request_hash,
-			 actor, request_id, evidence)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			 actor, request_id, evidence, normalizer_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING created_at`,
 		operation.ID, operation.Kind, operation.PersonID, identityOperationTarget(operation.TargetPersonID),
 		operation.IdempotencyKey, operation.requestHash, operation.Actor, operation.RequestID,
-		operation.Evidence).Scan(&operation.CreatedAt); err != nil {
+		operation.Evidence, operation.NormalizerVersion).Scan(&operation.CreatedAt); err != nil {
 		return IdentityOperationResult{}, fmt.Errorf("record identity operation: %w", err)
 	}
 	operation.CreatedAt = operation.CreatedAt.UTC()
-	operationID, createdAt := operation.ID, operation.CreatedAt
+	operationID, createdAt, normalizerVersion := operation.ID, operation.CreatedAt, operation.NormalizerVersion
 	resultJSON, err := fn(ctx, tx, &operation)
 	if err != nil {
 		return IdentityOperationResult{}, err
@@ -246,6 +250,7 @@ func (s *Store) ExecuteIdentityOperation(
 	if operation.ID != operationID || operation.Kind != input.Kind || operation.PersonID != input.PersonID ||
 		operation.IdempotencyKey != input.IdempotencyKey || operation.Actor != input.Actor ||
 		operation.RequestID != input.RequestID || operation.requestHash != requestHash ||
+		operation.NormalizerVersion != normalizerVersion ||
 		!operation.CreatedAt.Equal(createdAt) || !bytes.Equal(operation.Evidence, input.Evidence) {
 		return IdentityOperationResult{}, errors.New("identity operation callback changed immutable fields")
 	}
