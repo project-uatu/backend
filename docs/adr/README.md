@@ -37,3 +37,4 @@ an ADR unless they change an architectural contract.
 | [0014: Combined read endpoints for people and projects](0014-combined-read-endpoints.md) | Accepted |
 | [0015: Persistent upstream failures for one repository](0015-persistent-repository-failures.md) | Accepted |
 | [0016: Collection progress in the API](0016-collection-progress.md) | Accepted |
+| [0017: Audited identity administration and re-normalization](0017-identity-administration.md) | Proposed |

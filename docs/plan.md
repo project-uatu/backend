@@ -1,6 +1,6 @@
 # Uatu backend: status and implementation plan
 
-Updated: 2026-10-17
+Updated: 2026-12-25
 
 ## Confirmed scope
 
@@ -329,6 +329,11 @@ Acceptance:
 Dependencies: steps 3 and 6.
 
 Accept an ADR for audited merges/splits, evidence changes and deletion semantics.
+
+Planning status: [ADR 0017](adr/0017-identity-administration.md) proposes the
+identity-administration and re-normalization contract and is awaiting maintainer
+acceptance. Takedown, export/redaction, retention, deletion, backups and public
+profile redistribution require a separate privacy ADR before implementation.
 
 Acceptance:
 - Provide authenticated merge/split, rename and claim/conflict operations.
