@@ -88,6 +88,18 @@ func scanIdentityOperation(row identityOperationScanner) (IdentityOperation, err
 	return operation, nil
 }
 
+func identityOperationRequestHash(input IdentityOperationInput) (string, error) {
+	fingerprint, err := json.Marshal(struct {
+		Request        json.RawMessage `json:"request"`
+		TargetPersonID uuid.UUID       `json:"target_person_id"`
+	}{Request: input.Request, TargetPersonID: input.TargetPersonID})
+	if err != nil {
+		return "", fmt.Errorf("encode identity operation fingerprint: %w", err)
+	}
+	hash := sha256.Sum256(fingerprint)
+	return hex.EncodeToString(hash[:]), nil
+}
+
 func normalizeIdentityOperationInput(input IdentityOperationInput) (IdentityOperationInput, string, error) {
 	switch input.Kind {
 	case IdentityOperationMerge, IdentityOperationSplit, IdentityOperationRename, IdentityOperationClaim:
@@ -120,8 +132,11 @@ func normalizeIdentityOperationInput(input IdentityOperationInput) (IdentityOper
 	if !json.Valid(input.Evidence) {
 		return IdentityOperationInput{}, "", errors.New("identity operation evidence must be valid JSON")
 	}
-	hash := sha256.Sum256(input.Request)
-	return input, hex.EncodeToString(hash[:]), nil
+	requestHash, err := identityOperationRequestHash(input)
+	if err != nil {
+		return IdentityOperationInput{}, "", err
+	}
+	return input, requestHash, nil
 }
 
 func identityOperationTarget(value uuid.UUID) any {
@@ -129,6 +144,33 @@ func identityOperationTarget(value uuid.UUID) any {
 		return nil
 	}
 	return value
+}
+
+func lockIdentityOperationPeople(ctx context.Context, tx pgx.Tx, input IdentityOperationInput) error {
+	ids := []uuid.UUID{input.PersonID}
+	if input.TargetPersonID != uuid.Nil && input.TargetPersonID != input.PersonID {
+		ids = append(ids, input.TargetPersonID)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM persons WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
+	if err != nil {
+		return fmt.Errorf("lock identity operation people: %w", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("read identity operation people: %w", err)
+	}
+	present := make(map[uuid.UUID]bool, len(locked))
+	for _, id := range locked {
+		present[id] = true
+	}
+	if !present[input.PersonID] {
+		return fmt.Errorf("person %s: %w", input.PersonID, ErrNotFound)
+	}
+	if input.TargetPersonID != uuid.Nil && !present[input.TargetPersonID] {
+		return fmt.Errorf("person %s: %w", input.TargetPersonID, ErrNotFound)
+	}
+	return nil
 }
 
 // ExecuteIdentityOperation runs one audited identity operation atomically with
@@ -151,6 +193,9 @@ func (s *Store) ExecuteIdentityOperation(
 	}
 	defer rollbackTx(ctx, tx, "identity operation", &operationErr)
 	if err := lockEventIdentityChanges(ctx, tx); err != nil {
+		return IdentityOperationResult{}, err
+	}
+	if err := lockIdentityOperationPeople(ctx, tx, input); err != nil {
 		return IdentityOperationResult{}, err
 	}
 	existing, err := scanIdentityOperation(tx.QueryRow(ctx, `
@@ -203,6 +248,16 @@ func (s *Store) ExecuteIdentityOperation(
 		operation.RequestID != input.RequestID || operation.requestHash != requestHash ||
 		!operation.CreatedAt.Equal(createdAt) || !bytes.Equal(operation.Evidence, input.Evidence) {
 		return IdentityOperationResult{}, errors.New("identity operation callback changed immutable fields")
+	}
+	if operation.TargetPersonID == operation.PersonID {
+		return IdentityOperationResult{}, errors.New("identity operation target must differ from its source")
+	}
+	if input.Kind != IdentityOperationSplit || input.TargetPersonID != uuid.Nil {
+		if operation.TargetPersonID != input.TargetPersonID {
+			return IdentityOperationResult{}, errors.New("identity operation callback changed the target")
+		}
+	} else if operation.TargetPersonID == uuid.Nil {
+		return IdentityOperationResult{}, errors.New("split operation requires a target")
 	}
 	if len(resultJSON) == 0 {
 		resultJSON = json.RawMessage(`{}`)
