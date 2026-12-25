@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/project-uatu/backend/compare/v0.3.1...v0.4.0) (2026-12-25)
+
+
+### Features
+
+* expose collection progress in the job list ([#60](https://github.com/project-uatu/backend/issues/60)) ([72fddab](https://github.com/project-uatu/backend/commit/72fddab1e45f5416d78ab0f33552a32666e2c3c6))
+
+
+### Bug Fixes
+
+* allow incremental scans after boundary gaps ([#61](https://github.com/project-uatu/backend/issues/61)) ([5eae794](https://github.com/project-uatu/backend/commit/5eae794766911961c8c8aaa529fc39c1b68c8740))
+* keep one failing repository from blocking a commit scan ([#53](https://github.com/project-uatu/backend/issues/53)) ([a30a0e4](https://github.com/project-uatu/backend/commit/a30a0e431dc5cc120496a7ee7d2c4c783bd02372))
+
 ## [0.3.1](https://github.com/project-uatu/backend/compare/v0.3.0...v0.3.1) (2026-12-25)
 
 
