@@ -70,6 +70,14 @@ new_namespace() {
 deploy_postgres() { # namespace name
   sed "s/__NAME__/$2/g" "$E2E/manifests/postgres.yaml" | k -n "$1" apply -f - >/dev/null
   k -n "$1" rollout status "statefulset/$2" --timeout=180s
+  # A ready pod is not yet reachable through its Service on every node, and the
+  # migration job does not retry, so wait until the Service answers.
+  k -n "$1" delete pod "$2-wait" --ignore-not-found --wait=true >/dev/null
+  k -n "$1" run "$2-wait" --image="$POSTGRES_IMAGE" --image-pull-policy=IfNotPresent --restart=Never --command -- \
+    sh -c 'for _ in $(seq 1 90); do pg_isready -q -h "$0" -U uatu -d uatu && exit 0; sleep 1; done; exit 1' "$2" >/dev/null
+  k -n "$1" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$2-wait" --timeout=120s >/dev/null ||
+    fail "PostgreSQL service $2 never became reachable"
+  k -n "$1" delete pod "$2-wait" --wait=false >/dev/null
 }
 
 set_db() { # namespace host

@@ -39,7 +39,7 @@ spec:
             - containerPort: 5432
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "uatu", "-d", "uatu"]
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "uatu", "-d", "uatu"]
             periodSeconds: 2
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
