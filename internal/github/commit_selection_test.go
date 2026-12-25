@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package github
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/project-uatu/backend/internal/event"
+)
+
+func TestCommitConnector_reportsCappedTraversedRepositories(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		repository := strings.TrimPrefix(r.URL.Path, "/repos/")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": 7, "full_name": repository, "private": true, "visibility": "private",
+		})
+	}))
+	defer server.Close()
+	client := NewClient("", server.Client())
+	client.baseURL = server.URL
+	connector, err := NewCommitConnector(client, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := event.PageRequest{
+		ForgeInstanceID: uuid.New(), Source: CommitSource,
+		KnownRepositories: []string{"org/c", "org/a", "org/b"},
+		Window: event.Window{
+			From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			To:   time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC),
+		},
+	}
+	for range 10 {
+		page, report, err := connector.FetchPage(t.Context(), request)
+		if err != nil {
+			t.Fatalf("FetchPage() error = %v", err)
+		}
+		if page.Done {
+			want := []string{"org/a", "org/b"}
+			if !reflect.DeepEqual(report.TraversedRepositories, want) {
+				t.Errorf("traversed repositories = %v, want %v", report.TraversedRepositories, want)
+			}
+			return
+		}
+		if page.NextCursor == "" {
+			t.Fatal("incomplete page has no cursor")
+		}
+		request.Cursor = page.NextCursor
+	}
+	t.Fatal("commit scan did not finish")
+}

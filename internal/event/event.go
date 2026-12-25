@@ -114,6 +114,10 @@ type FetchReport struct {
 	ContributionCounts []ContributionCount `json:"contribution_counts,omitempty"`
 	CoverageScope      string              `json:"coverage_scope,omitempty"`
 	KnownRepositories  []string            `json:"known_repositories,omitempty"`
+	// TraversedRepositories lists the repositories a commit connector attempted,
+	// including repositories skipped with a boundary gap. Nil means an older
+	// connector did not report them. It is never serialized into fetch reports.
+	TraversedRepositories []string `json:"-"`
 	// Skips are logged for operators and never stored, because they name
 	// repositories.
 	Skips []RepositorySkip `json:"-"`

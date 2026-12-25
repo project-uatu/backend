@@ -91,6 +91,16 @@ func TestCommitConnector_pagesAndMatchesLinkedAccount(t *testing.T) {
 	if commitRequests != 2 || report.RateLimitBucket != quotaBucket {
 		t.Errorf("commit requests = %d, bucket = %q", commitRequests, report.RateLimitBucket)
 	}
+	if len(report.TraversedRepositories) != 1 || report.TraversedRepositories[0] != "org/app" {
+		t.Errorf("traversed repositories = %v, want org/app", report.TraversedRepositories)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	if strings.Contains(string(encoded), "org/app") || strings.Contains(string(encoded), "traversed") {
+		t.Errorf("serialized report contains repository selection: %s", encoded)
+	}
 }
 
 func TestCommitConnector_skipsPrivateRepository(t *testing.T) {

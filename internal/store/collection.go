@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	commitpkg "github.com/project-uatu/backend/internal/commit"
 	"github.com/project-uatu/backend/internal/event"
 	"github.com/project-uatu/backend/internal/identity"
 )
@@ -975,18 +976,38 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 			WHERE id = $1 AND fencing_token = $2`, claim.ID, claim.Token); err != nil {
 			return false, fmt.Errorf("complete collection job: %w", err)
 		}
-		if scanComplete && isCommitSource(claim.SourceKey) && len(claim.KnownRepositories) > 0 {
+		var traversedRepositories []string
+		if isCommitSource(claim.SourceKey) && len(claim.KnownRepositories) > 0 {
+			switch {
+			case report.TraversedRepositories != nil:
+				if reachableComplete {
+					traversedRepositories = report.TraversedRepositories
+				}
+			case scanComplete:
+				// Collectors from an earlier release did not report the
+				// traversed set. A complete scan is safe to attribute to the
+				// current stable selection.
+				selected, _, err := commitpkg.SelectRepositories(claim.KnownRepositories, s.commitMaxRepos)
+				if err != nil {
+					return false, fmt.Errorf("select commit scan repositories: %w", err)
+				}
+				traversedRepositories = selected
+			}
+		}
+		if len(traversedRepositories) > 0 {
 			if _, err := tx.Exec(ctx, `
-				UPDATE known_repositories SET commit_scanned_through = $4
-				WHERE forge_instance_id = $1 AND person_id = $2 AND repository = ANY($3)`,
-				claim.ForgeInstanceID, claim.PersonID, claim.KnownRepositories, claim.Window.To.UTC()); err != nil {
+				UPDATE known_repositories SET commit_scanned_through = $5
+				WHERE forge_instance_id = $1 AND person_id = $2
+				  AND repository = ANY($3) AND repository = ANY($4)`,
+				claim.ForgeInstanceID, claim.PersonID, traversedRepositories,
+				claim.KnownRepositories, claim.Window.To.UTC()); err != nil {
 				return false, fmt.Errorf("record commit scan repository progress: %w", err)
 			}
 		}
 		if claim.SourceKey == SourceGitHubHistory ||
 			claim.SourceKey == SourceGitLabHistory ||
 			claim.SourceKey == SourceForgejoHistory {
-			if err := enqueueCommitScanTx(ctx, tx, claim); err != nil {
+			if err := s.enqueueCommitScanTx(ctx, tx, claim); err != nil {
 				return false, err
 			}
 		}
@@ -997,7 +1018,7 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 	return page.Done, nil
 }
 
-func enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobClaim) error {
+func (s *Store) enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobClaim) error {
 	profile, err := profileForForge(ctx, tx, claim.ForgeInstanceID)
 	if err != nil {
 		return err
@@ -1031,13 +1052,31 @@ func enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobClaim) error {
 	case err != nil:
 		return fmt.Errorf("load commit scan checkpoint: %w", err)
 	case backfillComplete && completedThrough != nil:
+		rows, err := tx.Query(ctx, `
+			SELECT repository FROM known_repositories
+			WHERE forge_instance_id = $1 AND person_id = $2 ORDER BY repository`,
+			claim.ForgeInstanceID, claim.PersonID)
+		if err != nil {
+			return fmt.Errorf("load commit scan repository selection: %w", err)
+		}
+		knownRepositories, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read commit scan repository selection: %w", err)
+		}
+		selected, _, err := commitpkg.SelectRepositories(knownRepositories, s.commitMaxRepos)
+		if err != nil {
+			return fmt.Errorf("select commit scan repositories: %w", err)
+		}
 		var unscanned bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM known_repositories
-				WHERE forge_instance_id = $1 AND person_id = $2 AND commit_scanned_through IS NULL)`,
-			claim.ForgeInstanceID, claim.PersonID).Scan(&unscanned); err != nil {
-			return fmt.Errorf("check commit scan repository progress: %w", err)
+		if len(selected) > 0 {
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM known_repositories
+					WHERE forge_instance_id = $1 AND person_id = $2
+					  AND repository = ANY($3) AND commit_scanned_through IS NULL)`,
+				claim.ForgeInstanceID, claim.PersonID, selected).Scan(&unscanned); err != nil {
+				return fmt.Errorf("check commit scan repository progress: %w", err)
+			}
 		}
 		if !unscanned {
 			input.ScanMode = "incremental"
