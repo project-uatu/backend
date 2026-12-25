@@ -4,6 +4,7 @@ package gitlab
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/project-uatu/backend/internal/event"
+	"github.com/project-uatu/backend/internal/forgehttp"
 	"github.com/project-uatu/backend/internal/identity"
 )
 
@@ -190,6 +192,45 @@ func TestConnector_unavailableApprovalsBecomeGap(t *testing.T) {
 	}
 	if gaps != 1 {
 		t.Errorf("gaps = %d, want 1", gaps)
+	}
+}
+
+func TestConnector_approvalClientErrorsFailThePage(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					http.Error(w, "nope", status)
+					return
+				}
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			defer server.Close()
+			c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
+			request := event.PageRequest{
+				PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: Source, ScanMode: "incremental",
+				IdentityKeys: []event.ActorKey{{IdentityKey: identity.Key{Kind: identity.KindAccountID, Value: "42"}}},
+				Window:       event.Window{From: time.Now().Add(-time.Hour)}, PageSize: 50,
+			}
+			for range 20 {
+				page, report, err := c.FetchPage(t.Context(), request)
+				if len(report.Gaps) != 0 {
+					t.Fatalf("gaps = %+v, want none for HTTP %d", report.Gaps, status)
+				}
+				var statusErr *forgehttp.StatusError
+				if errors.As(err, &statusErr) && statusErr.StatusCode == status {
+					return
+				}
+				if err != nil {
+					t.Fatalf("FetchPage error = %v, want HTTP %d StatusError", err, status)
+				}
+				if page.Done {
+					break
+				}
+				request.Cursor = page.NextCursor
+			}
+			t.Fatalf("scan finished without failing on HTTP %d", status)
+		})
 	}
 }
 

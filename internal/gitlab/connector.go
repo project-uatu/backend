@@ -353,8 +353,10 @@ func (c *Connector) approvals(ctx context.Context, request event.PageRequest, st
 	res, upstream, err := c.client.Get(ctx, "/users/"+url.PathEscape(state.AccountID)+"/events", query, quotaBucket)
 	mergeReport(report, upstream)
 	var statusErr *forgehttp.StatusError
-	if errors.As(err, &statusErr) && statusErr.StatusCode >= 400 && statusErr.StatusCode < 500 &&
-		statusErr.StatusCode != http.StatusTooManyRequests {
+	// Only a hidden or missing activity feed is a coverage gap. Other client
+	// errors, such as a rejected token, must fail the page instead.
+	if errors.As(err, &statusErr) &&
+		(statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound) {
 		report.Gaps = append(report.Gaps, event.Gap{
 			From: start, To: time.Now().UTC(), Reason: "GitLab approval events are unavailable",
 		})
