@@ -29,6 +29,8 @@ const maxRequestBody = 64 << 10
 type apiStore interface {
 	historyStore
 	FindForgeForHost(context.Context, string) (store.ForgeInstance, store.SourceProfile, error)
+	ForgeForHost(context.Context, string) (store.ForgeInstance, store.SourceProfile, error)
+	ExecuteIdentityClaimSubmission(context.Context, store.IdentityClaimSubmissionInput) (store.IdentityClaimResult, bool, error)
 	CreateOnboardedPerson(context.Context, store.ForgeInstance, string, string, []string) (store.Person, store.CollectionJob, error)
 	ListAPIPersons(context.Context, string, uuid.UUID, int) ([]store.APIPerson, bool, error)
 	APIPersonByID(context.Context, uuid.UUID) (store.APIPerson, error)
@@ -132,6 +134,7 @@ func registerAPI(mux *http.ServeMux, s apiStore, logger apiLogger) {
 	mux.HandleFunc("POST /v1/persons", createPersonHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}", personHandler(s, logger))
 	mux.HandleFunc("PATCH /v1/persons/{id}", patchPersonHandler(s, logger))
+	mux.HandleFunc("POST /v1/persons/{id}/identity-claims", identityClaimSubmissionHandler(s, logger))
 	mux.HandleFunc("POST /v1/persons/{id}/sync", syncPersonHandler(s, logger))
 	mux.HandleFunc("GET /v1/jobs", listJobsHandler(s, logger))
 	mux.HandleFunc("GET /v1/jobs/{id}", jobHandler(s, logger))

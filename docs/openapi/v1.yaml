@@ -117,6 +117,62 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/identity-claims:
+    post:
+      operationId: submitIdentityClaim
+      summary: Submit a non-mutating identity claim or conflict record
+      description: >
+        Records proposed, rejected or conflict evidence without changing the
+        current identity assignment. Accepted claims and renames require the
+        generation-aware re-normalization contract in ADR 0017.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityClaimSubmission"
+      responses:
+        "201":
+          description: Identity claim recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityClaimResponse"
+        "200":
+          description: Identity claim replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityClaimResponse"
+        "400":
+          description: Invalid identity claim
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Person or forge not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Identity or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/sync:
     post:
       operationId: requestPersonSync
@@ -472,6 +528,54 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    IdentityClaimSubmission:
+      type: object
+      additionalProperties: false
+      required: [kind, value]
+      properties:
+        kind:
+          type: string
+          enum: [login, email, account_id]
+        value:
+          type: string
+          minLength: 1
+          maxLength: 320
+        forge:
+          type: string
+          description: Forge host for login and account_id claims; must be omitted for global email claims.
+        disposition:
+          type: string
+          enum: [proposed, rejected, conflict]
+          default: proposed
+        evidence:
+          type: object
+          additionalProperties: true
+    IdentityClaim:
+      type: object
+      additionalProperties: false
+      required: [operation_id, claim_id, person_id, disposition, asserted_at]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        claim_id:
+          type: string
+          format: uuid
+        person_id:
+          type: string
+          format: uuid
+        disposition:
+          type: string
+          enum: [proposed, rejected, conflict]
+        asserted_at:
+          type: string
+          format: date-time
+    IdentityClaimResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IdentityClaim"
     Person:
       type: object
       required: [id, created_at, sources]
