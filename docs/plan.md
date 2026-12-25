@@ -270,6 +270,24 @@ Acceptance:
 - Exercise both database modes, outage handling, connection limits and
   PostgreSQL backup/restore. Do not imply bundled PostgreSQL provides HA.
 
+#### CI execution for the Kubernetes e2e harness (2026-12-23)
+
+Options evaluated:
+
+- Add an e2e job to the existing `ci.yml`: rejected because it couples cluster
+  lifecycle to the existing aggregate workflow and makes the required `go`
+  check harder to reason about.
+- Reuse an existing cluster through `CONTEXT`: rejected because it is not
+  hermetic and requires externally managed cluster, image and storage setup.
+- Use a separate kind-based workflow: selected.
+
+Decision: `.github/workflows/e2e.yml` runs the harness with `PROVIDER=kind` on
+GitHub-hosted Ubuntu runners. It uses pinned kind, kubectl and node images, and
+is independent of the required `go` aggregate check. This implements ADR 0008's
+requirement to keep the e2e suite separate from `go test ./...`; the separate
+workflow is the CI wiring choice. If maintainers consider the CI policy change
+major, an ADR should be added before merging.
+
 ### 8. Add GitLab.com and Codeberg connectors
 
 Dependencies: steps 4 and 6.
