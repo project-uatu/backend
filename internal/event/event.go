@@ -179,6 +179,10 @@ func (e RawEvent) Validate(forgeInstanceID uuid.UUID) error {
 		if err := actor.Key.Validate(); err != nil {
 			return fmt.Errorf("validate raw event actor: %w", err)
 		}
+		if actor.Key.IdentityKey.Kind != identity.KindEmail &&
+			(actor.Key.ForgeInstanceID == nil || *actor.Key.ForgeInstanceID != e.ForgeInstanceID) {
+			return errors.New("raw event actor forge instance must match event forge instance")
+		}
 	}
 	return nil
 }

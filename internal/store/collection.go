@@ -782,6 +782,12 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 	if err := lockJobClaim(ctx, tx, claim.ID, claim.Token); err != nil {
 		return false, err
 	}
+	provider := ""
+	if len(page.Events) > 0 {
+		if err := tx.QueryRow(ctx, "SELECT provider FROM forge_instances WHERE id = $1", claim.ForgeInstanceID).Scan(&provider); err != nil {
+			return false, fmt.Errorf("load forge provider for actor validation: %w", err)
+		}
+	}
 	if successful && page.ResolvedAccount != nil {
 		account := page.ResolvedAccount
 		if _, err := trackGitHubAccountTx(ctx, tx, claim.PersonID, claim.ForgeInstanceID, GitHubAccount{
@@ -798,11 +804,14 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 		if string(raw.Source) != claim.SourceKey {
 			return false, fmt.Errorf("connector event source %q does not match job source %q", raw.Source, claim.SourceKey)
 		}
+		if _, err := normalizeRawEventActors(provider, raw.Actors); err != nil {
+			return false, fmt.Errorf("validate actor values for event %s: %w", raw.ExternalID, err)
+		}
 		actorJSON, err := json.Marshal(raw.Actors)
 		if err != nil {
 			return false, fmt.Errorf("encode actor keys for event %s: %w", raw.ExternalID, err)
 		}
-		rawID, inserted, err := upsertRawEvent(ctx, tx, raw, actorJSON, successful)
+		rawID, inserted, err := upsertRawEvent(ctx, tx, raw, actorJSON, successful, provider)
 		if err != nil {
 			return false, err
 		}
@@ -1227,7 +1236,7 @@ func assignedActorKeys(ctx context.Context, tx pgx.Tx, personID, instanceID uuid
 	return keys, nil
 }
 
-func upsertRawEvent(ctx context.Context, tx pgx.Tx, raw event.RawEvent, actorJSON []byte, successful bool) (uuid.UUID, bool, error) {
+func upsertRawEvent(ctx context.Context, tx pgx.Tx, raw event.RawEvent, actorJSON []byte, successful bool, provider string) (uuid.UUID, bool, error) {
 	eventID := uuid.New()
 	var storedActors []event.Actor
 	query := `
@@ -1278,21 +1287,33 @@ func upsertRawEvent(ctx context.Context, tx pgx.Tx, raw event.RawEvent, actorJSO
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("persist raw event %s: %w", raw.ExternalID, err)
 	}
-	if err := replaceRawEventActorKeys(ctx, tx, eventID, storedActors); err != nil {
+	if err := replaceRawEventActorKeys(ctx, tx, eventID, storedActors, provider); err != nil {
 		return uuid.Nil, false, err
 	}
 	return eventID, true, nil
 }
 
-func replaceRawEventActorKeys(ctx context.Context, tx pgx.Tx, rawEventID uuid.UUID, actors []event.Actor) error {
+func normalizeRawEventActors(provider string, actors []event.Actor) ([]string, error) {
+	normalized := make([]string, len(actors))
+	for i, actor := range actors {
+		value, err := identity.Normalize(provider, actor.Key.IdentityKey.Kind, actor.Key.IdentityKey.Value)
+		if err != nil {
+			return nil, fmt.Errorf("actor %d: %w", i, err)
+		}
+		normalized[i] = value
+	}
+	return normalized, nil
+}
+
+func replaceRawEventActorKeys(ctx context.Context, tx pgx.Tx, rawEventID uuid.UUID, actors []event.Actor, provider string) error {
 	if _, err := tx.Exec(ctx, "DELETE FROM raw_event_actor_keys WHERE raw_event_id = $1", rawEventID); err != nil {
 		return fmt.Errorf("delete indexed raw event actor identities: %w", err)
 	}
 	for _, actor := range actors {
 		key := actor.Key
-		normalized, err := identity.Normalize("github", key.IdentityKey.Kind, key.IdentityKey.Value)
+		normalized, err := identity.Normalize(provider, key.IdentityKey.Kind, key.IdentityKey.Value)
 		if err != nil {
-			continue
+			return fmt.Errorf("normalize actor identity for raw event %s: %w", rawEventID, err)
 		}
 		scopeID := uuid.Nil
 		if key.ForgeInstanceID != nil {

@@ -87,3 +87,55 @@ func TestActorKey_Validate_requiresForgeScope(t *testing.T) {
 		t.Fatalf("ActorKey.Validate(scoped login) error = %v, want nil", err)
 	}
 }
+
+func TestRawEvent_Validate_checksActorForgeScope(t *testing.T) {
+	forgeID, otherID := uuid.New(), uuid.New()
+	tests := []struct {
+		name    string
+		key     ActorKey
+		wantErr bool
+	}{
+		{
+			name: "same forge login",
+			key: ActorKey{
+				IdentityKey:     identity.Key{Kind: identity.KindLogin, Value: "OctoCat"},
+				ForgeInstanceID: &forgeID,
+			},
+		},
+		{
+			name: "cross forge login",
+			key: ActorKey{
+				IdentityKey:     identity.Key{Kind: identity.KindLogin, Value: "OctoCat"},
+				ForgeInstanceID: &otherID,
+			},
+			wantErr: true,
+		},
+		{
+			name: "global email",
+			key: ActorKey{
+				IdentityKey: identity.Key{Kind: identity.KindEmail, Value: "Dev@EXAMPLE.COM"},
+			},
+		},
+		{
+			name: "scoped email",
+			key: ActorKey{
+				IdentityKey:     identity.Key{Kind: identity.KindEmail, Value: "dev@example.com"},
+				ForgeInstanceID: &forgeID,
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := RawEvent{
+				ForgeInstanceID: forgeID, Source: "github", ExternalID: "issue:1", Kind: "issue",
+				Payload: json.RawMessage(`{"id":1}`), PayloadSchemaVersion: 1,
+				Actors: []Actor{{Key: tt.key, Role: "author"}},
+			}
+			err := raw.Validate(forgeID)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("RawEvent.Validate() error = %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}

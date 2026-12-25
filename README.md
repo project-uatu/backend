@@ -29,6 +29,10 @@ opened only. Confidential GitLab issues and private projects are never stored.
 A source limit that retrying cannot close, such as the Codeberg feed depth, stays
 a visible coverage gap but does not make every later sync repeat the backfill.
 A worker only claims jobs for the forges it has a connector for.
+Collection pages are committed atomically. Actor identities are validated with
+the source forge's normalization rules before persistence; malformed actors and
+non-email actors scoped to another forge reject the page, while email actor keys
+remain global.
 
 ## Getting started
 
