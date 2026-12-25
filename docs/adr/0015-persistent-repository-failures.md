@@ -67,8 +67,10 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
    runner retries with its existing backoff.
 2. On the next failure the connector checks the repository's metadata endpoint,
    which it already uses for verification.
-   - If that also fails, the host is treated as unhealthy. The error is
-     returned, and no gap is written.
+   - If it returns `404`, `409` or `451`, the repository is gone. It gets the
+     existing unavailable gap from ADR 0010 and the scan moves on.
+   - If it fails in any other way, the host is treated as unhealthy. The error
+     is returned, and no gap is written.
    - If it succeeds, the failure is specific to the commit listing and the
      repository is marked degraded in the cursor.
 3. For a degraded repository the connector halves the date range and scans the
@@ -76,10 +78,15 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
    another job attempt.
 4. A range of 30 days or less that still fails is recorded as a boundary
    coverage gap for that range, and the scan continues.
-5. Requests for a repository, including failed ones, count against the existing
-   page budget (`UATU_COMMIT_MAX_PAGES`). Reaching it ends the repository with
-   the existing page-limit gap.
-6. Before a failure records a gap under rule 4 or 5, the connector checks the
+5. Requests for a repository, including failed ones, earlier retries and
+   metadata checks, count against the existing page budget
+   (`UATU_COMMIT_MAX_PAGES`). Reaching it ends the repository with the existing
+   page-limit gap. A metadata check on a page that ends in an error is not
+   counted, because a failed page does not change the cursor.
+6. A failure that carries `Retry-After` or an exhausted rate limit is always
+   returned to the runner, without a metadata check or narrowing, so the
+   requested pause is honoured.
+7. Before a failure records a gap under rule 4 or 5, the connector checks the
    metadata endpoint again. If that fails, the error is returned for a retry
    and no gap is written, so an outage that starts during narrowing leaves no
    false gap.
@@ -104,6 +111,7 @@ does not store repository paths.
 - A boundary gap is not retried by later incremental scans. Commits in a range
   the host could not serve stay missing until a new backfill.
 - A degraded repository needs more requests, bounded by the page budget.
+- Every metadata check is counted in the stored fetch report.
 - The metadata check adds one request when a repository becomes degraded and
   one before each gap. These share a page with the failed listing, so they are
   not reserved against the quota bucket; this is an exception to the
