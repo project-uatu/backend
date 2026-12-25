@@ -1,8 +1,10 @@
 # 0015: Persistent upstream failures for one repository
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-25
+
+Decision authority: Accepted by the maintainer on 2026-12-25.
 
 Issue: [#46](https://github.com/project-uatu/backend/issues/46)
 
@@ -44,8 +46,7 @@ Three facts constrain the fix:
 
 ## Decision
 
-Proposed for maintainer acceptance. This extends the gap rule in ADR 0010; the
-rest of ADR 0010 is unchanged.
+This extends the gap rule in ADR 0010; the rest of ADR 0010 is unchanged.
 
 ### Scope
 
