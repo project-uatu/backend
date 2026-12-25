@@ -35,3 +35,4 @@ an ADR unless they change an architectural contract.
 | [0012: Collector attempt and failure semantics](0012-collector-failure-semantics.md) | Accepted |
 | [0013: API commit, rejection, and shutdown invariants](0013-api-and-shutdown-invariants.md) | Accepted |
 | [0014: Combined read endpoints for people and projects](0014-combined-read-endpoints.md) | Accepted |
+| [0015: Persistent upstream failures for one repository](0015-persistent-repository-failures.md) | Accepted |
