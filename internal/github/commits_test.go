@@ -158,3 +158,64 @@ func TestBuildGitHubCommit_acceptsRootCommitAndRejectsMissingParents(t *testing.
 		})
 	}
 }
+
+func TestCommitConnector_gapReasonsNeverNameTheRepository(t *testing.T) {
+	forgeID := uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/app":
+			_, _ = w.Write([]byte(`{"id":7,"full_name":"org/app","private":false,"visibility":"public"}`))
+		case "/repos/org/app/commits":
+			w.Header().Set("Link", `</repos/org/app/commits?page=2>; rel="next"`)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	tests := []struct {
+		name    string
+		request event.PageRequest
+	}{
+		{name: "page limit", request: event.PageRequest{
+			ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 100,
+			CurrentLogin: "jane", KnownRepositories: []string{"org/app"},
+			IdentityKeys: []event.ActorKey{{
+				IdentityKey: identity.Key{Kind: identity.KindAccountID, Value: "42"}, ForgeInstanceID: &forgeID,
+			}},
+		}},
+		{name: "no author filter", request: event.PageRequest{
+			ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 100,
+			KnownRepositories: []string{"org/app"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient("", server.Client())
+			client.baseURL = server.URL
+			connector, err := NewCommitConnector(client, 5, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := tt.request
+			var gaps []event.Gap
+			for range 10 {
+				page, report, err := connector.FetchPage(t.Context(), request)
+				if err != nil {
+					t.Fatalf("FetchPage() error = %v", err)
+				}
+				gaps = append(gaps, report.Gaps...)
+				if page.Done {
+					break
+				}
+				request.Cursor = page.NextCursor
+			}
+			if len(gaps) != 1 {
+				t.Fatalf("gaps = %+v, want one", gaps)
+			}
+			if strings.Contains(gaps[0].Reason, "org/app") {
+				t.Errorf("gap reason %q names the repository", gaps[0].Reason)
+			}
+		})
+	}
+}

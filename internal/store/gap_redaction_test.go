@@ -27,8 +27,8 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	if len(migrations) < 10 {
-		t.Fatalf("migration count = %d, want migration 010", len(migrations))
+	if len(migrations) < 11 {
+		t.Fatalf("migration count = %d, want migration 011", len(migrations))
 	}
 	if _, err := conn.Exec(t.Context(), `
 		CREATE TABLE schema_migrations (
@@ -64,6 +64,7 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 			VALUES ($1, $2, $3, 'github_commits', 'partial', $4::jsonb)`,
 			[]any{runID, personID, forgeID, `{"pages":[],"gaps":[
 				{"from":"2024-01-01T00:00:00Z","to":"2024-02-01T00:00:00Z","reason":"repository is unavailable: org/secret","boundary":true},
+				{"from":"2024-01-01T00:00:00Z","to":"2024-02-01T00:00:00Z","reason":"commit page limit reached for org/secret","boundary":true},
 				{"from":"2024-01-01T00:00:00Z","to":"2024-02-01T00:00:00Z","reason":"` + unrelated + `"}]}`}},
 		{"job", `
 			INSERT INTO jobs (id, person_id, forge_instance_id, source_key, status)
@@ -74,6 +75,9 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap', 'repository is unavailable: org/secret'),
 				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap',
 				 'repository is private, a fork, or otherwise unavailable for commit scanning: corp/hidden'),
+				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap', 'commit page limit reached for org/secret'),
+				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap',
+				 'no verified author filter is available for org/secret'),
 				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap', $3),
 				(gen_random_uuid(), $1, $2, 'github_commits', '2024-01-01', '2024-02-01', 'gap', $4),
 				(gen_random_uuid(), $1, $2, 'github_commits', '2024-02-01', '2024-03-01', 'complete', '')`,
@@ -84,6 +88,9 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 				($1, '2024-01-01', '2024-02-01', 'repository is unavailable: org/secret', true),
 				($1, '2024-01-01', '2024-02-01', 'repository is unavailable: org/other', true),
 				($1, '2024-01-01', '2024-02-01', 'repository is unavailable', true),
+				($1, '2024-01-01', '2024-02-01', 'commit page limit reached for org/secret', true),
+				($1, '2024-01-01', '2024-02-01', 'commit page limit reached for org/other', true),
+				($1, '2024-01-01', '2024-02-01', 'commit page limit reached for a repository', true),
 				($1, '2024-01-01', '2024-02-01', $2, false)`, []any{jobID, unrelated}},
 	}
 	for _, fixture := range fixtures {
@@ -112,6 +119,8 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 	gotCoverage := reasons(true, `SELECT gap_reason FROM sync_coverage WHERE person_id = $1`, personID)
 	wantCoverage := []string{
 		"", unrelated, limit,
+		"commit page limit reached for a repository",
+		"no verified author filter is available for a repository",
 		"repository is private, a fork, or otherwise unavailable for commit scanning",
 		"repository is unavailable",
 	}
@@ -121,14 +130,14 @@ func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 	}
 
 	gotScanGaps := reasons(true, `SELECT gap_reason FROM collection_scan_gaps WHERE job_id = $1`, jobID)
-	if want := []string{unrelated, "repository is unavailable"}; !slices.Equal(gotScanGaps, want) {
+	if want := []string{unrelated, "commit page limit reached for a repository", "repository is unavailable"}; !slices.Equal(gotScanGaps, want) {
 		t.Errorf("collection_scan_gaps reasons = %q, want %q", gotScanGaps, want)
 	}
 
 	gotReport := reasons(false, `
 		SELECT gap->>'reason' FROM sync_runs, jsonb_array_elements(fetch_report->'gaps') WITH ORDINALITY AS gaps(gap, position)
 		WHERE id = $1 ORDER BY position`, runID)
-	if want := []string{"repository is unavailable", unrelated}; !slices.Equal(gotReport, want) {
+	if want := []string{"repository is unavailable", "commit page limit reached for a repository", unrelated}; !slices.Equal(gotReport, want) {
 		t.Errorf("fetch report gap reasons = %q, want %q", gotReport, want)
 	}
 }

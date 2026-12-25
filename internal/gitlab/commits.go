@@ -177,7 +177,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	}
 	if cursor.Pages >= c.maxPages && hasNext {
 		gap, err := commit.CoverageGap(request, floorDate,
-			fmt.Sprintf("commit page limit reached for %s", repository), true)
+			"commit page limit reached for a repository", true)
 		if err != nil {
 			return event.Page{}, report, err
 		}
