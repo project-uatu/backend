@@ -587,10 +587,16 @@ func (s *Store) Coverage(ctx context.Context, personID, forgeInstanceID uuid.UUI
 		from.IsZero() || to.IsZero() || !from.Before(to) {
 		return nil, errors.New("coverage query requires person, source, and a non-empty time range")
 	}
-	rows, err := s.db.Query(ctx, `
+	rows, err := s.db.Query(ctx, identityPendingCoverageCTE+`
 		SELECT forge_instance_id, source_key, range_start, range_end, status, gap_reason,
 		       coverage_scope, recorded_at
 		FROM sync_coverage
+		WHERE person_id = $1 AND forge_instance_id = $2 AND source_key = $3
+		  AND range_start < $5 AND range_end > $4
+		UNION ALL
+		SELECT forge_instance_id, source_key, range_start, range_end, status, gap_reason,
+		       coverage_scope, recorded_at
+		FROM pending_identity_gaps
 		WHERE person_id = $1 AND forge_instance_id = $2 AND source_key = $3
 		  AND range_start < $5 AND range_end > $4
 		ORDER BY range_start, range_end, recorded_at`,
@@ -623,10 +629,15 @@ func (s *Store) CoverageForPerson(ctx context.Context, personID uuid.UUID, from,
 	if personID == uuid.Nil || from.IsZero() || to.IsZero() || !from.Before(to) {
 		return nil, errors.New("coverage query requires person and a non-empty time range")
 	}
-	rows, err := s.db.Query(ctx, `
+	rows, err := s.db.Query(ctx, identityPendingCoverageCTE+`
 		SELECT forge_instance_id, source_key, range_start, range_end, status, gap_reason,
 		       coverage_scope, recorded_at
 		FROM sync_coverage
+		WHERE person_id = $1 AND range_start < $3 AND range_end > $2
+		UNION ALL
+		SELECT forge_instance_id, source_key, range_start, range_end, status, gap_reason,
+		       coverage_scope, recorded_at
+		FROM pending_identity_gaps
 		WHERE person_id = $1 AND range_start < $3 AND range_end > $2
 		ORDER BY range_start, range_end, recorded_at`,
 		personID, from.UTC(), to.UTC())

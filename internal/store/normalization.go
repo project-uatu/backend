@@ -28,11 +28,22 @@ var ErrLegacyActorQuarantine = errors.New(LegacyActorQuarantineReason)
 // ClaimNormalizationJob claims one due normalization item and loads its raw event.
 // Unsafe legacy actors are failed and committed before the next due item is claimed.
 func (s *Store) ClaimNormalizationJob(ctx context.Context, owner string, version int, lease time.Duration) (NormalizationClaim, bool, error) {
-	if owner == "" || version < 1 || lease <= 0 {
-		return NormalizationClaim{}, false, errors.New("normalization claim requires owner, positive version and positive lease")
+	return s.claimNormalizationJobs(ctx, owner, version, lease, false)
+}
+
+// ClaimIdentityNormalizationJob claims a due identity-driven normalization
+// generation. These jobs use the current normalizer but retain their operation
+// and generation IDs for audit and stale-generation protection.
+func (s *Store) ClaimIdentityNormalizationJob(ctx context.Context, owner string, lease time.Duration) (NormalizationClaim, bool, error) {
+	return s.claimNormalizationJobs(ctx, owner, 0, lease, true)
+}
+
+func (s *Store) claimNormalizationJobs(ctx context.Context, owner string, version int, lease time.Duration, identityOnly bool) (NormalizationClaim, bool, error) {
+	if owner == "" || lease <= 0 || !identityOnly && version < 1 || identityOnly && version != 0 {
+		return NormalizationClaim{}, false, errors.New("normalization claim requires owner, valid version and positive lease")
 	}
 	for {
-		claim, found, quarantined, err := s.claimNormalizationJobOnce(ctx, owner, version, lease)
+		claim, found, quarantined, err := s.claimNormalizationJobOnce(ctx, owner, version, lease, identityOnly)
 		if err != nil {
 			return NormalizationClaim{}, false, err
 		}
@@ -43,7 +54,7 @@ func (s *Store) ClaimNormalizationJob(ctx context.Context, owner string, version
 	}
 }
 
-func (s *Store) claimNormalizationJobOnce(ctx context.Context, owner string, version int, lease time.Duration) (claim NormalizationClaim, found bool, quarantined bool, claimErr error) {
+func (s *Store) claimNormalizationJobOnce(ctx context.Context, owner string, version int, lease time.Duration, identityOnly bool) (claim NormalizationClaim, found bool, quarantined bool, claimErr error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return NormalizationClaim{}, false, false, fmt.Errorf("begin normalization claim: %w", err)
@@ -58,15 +69,18 @@ func (s *Store) claimNormalizationJobOnce(ctx context.Context, owner string, ver
 		return NormalizationClaim{}, false, false, fmt.Errorf("fail exhausted normalization jobs: %w", err)
 	}
 	err = tx.QueryRow(ctx, `
-		SELECT raw_event_id, normalizer_version, attempts, max_attempts
+		SELECT raw_event_id, normalizer_version, attempts, max_attempts,
+		       COALESCE(identity_operation_id, '00000000-0000-0000-0000-000000000000')
 		FROM normalization_jobs
-		WHERE normalizer_version = $1 AND
+		WHERE (($2::boolean AND identity_operation_id IS NOT NULL) OR
+		       (NOT $2::boolean AND normalizer_version = $1)) AND
 		      ((status = 'queued' AND GREATEST(due_at, COALESCE(retry_at, due_at)) <= now()
 		       AND attempts < max_attempts)
 		   OR (status = 'running' AND lease_expires_at <= now() AND attempts < max_attempts))
 		ORDER BY GREATEST(due_at, COALESCE(retry_at, due_at)), created_at
 		LIMIT 1
-		FOR UPDATE SKIP LOCKED`, version).Scan(&claim.RawEventID, &claim.NormalizerVersion, &claim.Attempts, &claim.MaxAttempts)
+		FOR UPDATE SKIP LOCKED`, version, identityOnly).Scan(&claim.RawEventID, &claim.NormalizerVersion,
+		&claim.Attempts, &claim.MaxAttempts, &claim.IdentityOperationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := tx.Commit(ctx); err != nil {
 			return NormalizationClaim{}, false, false, fmt.Errorf("commit empty normalization claim: %w", err)
@@ -153,9 +167,13 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 		return err
 	}
 	var activeVersion int
+	var pendingOperationID uuid.UUID
+	var pendingVersion int
 	err = tx.QueryRow(ctx, `
-		SELECT active_version FROM raw_event_normalization_state
-		WHERE raw_event_id = $1 FOR UPDATE`, claim.RawEventID).Scan(&activeVersion)
+		SELECT active_version, COALESCE(identity_operation_id, '00000000-0000-0000-0000-000000000000'),
+		       COALESCE(pending_version, 0)
+		FROM raw_event_normalization_state
+		WHERE raw_event_id = $1 FOR UPDATE`, claim.RawEventID).Scan(&activeVersion, &pendingOperationID, &pendingVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO raw_event_normalization_state (raw_event_id, active_version)
@@ -163,15 +181,35 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 			claim.RawEventID, claim.NormalizerVersion); err != nil {
 			return fmt.Errorf("initialize active normalizer version: %w", err)
 		}
-		if err := tx.QueryRow(ctx, `
-			SELECT active_version FROM raw_event_normalization_state
-			WHERE raw_event_id = $1 FOR UPDATE`, claim.RawEventID).Scan(&activeVersion); err != nil {
-			return fmt.Errorf("load initialized normalizer version: %w", err)
-		}
+		activeVersion = claim.NormalizerVersion
 	} else if err != nil {
 		return fmt.Errorf("load active normalizer version: %w", err)
 	}
 	activate := claim.NormalizerVersion >= activeVersion
+	identityGeneration := claim.IdentityOperationID != uuid.Nil
+	if !identityGeneration && pendingOperationID != uuid.Nil {
+		return errors.New("identity normalization pending")
+	}
+	if identityGeneration && (pendingOperationID != claim.IdentityOperationID ||
+		pendingVersion != claim.NormalizerVersion || !activate) {
+		tag, err := tx.Exec(ctx, `
+			UPDATE normalization_jobs
+			SET status = 'canceled', lease_owner = '', lease_expires_at = NULL,
+			    fencing_token = NULL, last_error = 'superseded identity normalization generation', updated_at = now()
+			WHERE raw_event_id = $1 AND normalizer_version = $2
+			  AND status = 'running' AND fencing_token = $3`,
+			claim.RawEventID, claim.NormalizerVersion, claim.Token)
+		if err != nil {
+			return fmt.Errorf("cancel stale identity normalization: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrLeaseLost
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit stale identity normalization cancellation: %w", err)
+		}
+		return nil
+	}
 	if activate && claim.NormalizerVersion > activeVersion {
 		if _, err := tx.Exec(ctx, `
 			UPDATE raw_event_normalization_state
@@ -198,9 +236,16 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 		SELECT ne.action_key, ep.person_id, ep.role, ep.identity_claim_id
 		FROM normalized_events ne
 		JOIN event_people ep ON ep.normalized_event_id = ne.id
-		WHERE ne.raw_event_id = $1 AND ne.is_current
+		WHERE ne.raw_event_id = $1 AND (
+			ne.is_current OR (
+				$2::boolean AND ne.normalizer_version = (
+					SELECT MAX(ne2.normalizer_version) FROM normalized_events ne2
+					WHERE ne2.raw_event_id = ne.raw_event_id AND ne2.action_key = ne.action_key
+				)
+			)
+		)
 		ORDER BY ne.action_key, ep.person_id, ep.role
-		FOR UPDATE OF ne`, claim.RawEventID)
+		FOR UPDATE OF ne`, claim.RawEventID, identityGeneration)
 	if err != nil {
 		return fmt.Errorf("load prior normalization links: %w", err)
 	}
@@ -248,10 +293,15 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 			return fmt.Errorf("save normalized action %s: %w", action.Key, err)
 		}
 		links := make([]personLink, 0, len(action.Actors))
-		if action.Actors == nil {
+		actors := action.Actors
+		usePrevious := actors == nil && !identityGeneration
+		if identityGeneration && actors == nil {
+			actors = claim.Event.Actors
+		}
+		if usePrevious {
 			links = previousLinks[action.Key]
 		} else {
-			for _, actor := range action.Actors {
+			for _, actor := range actors {
 				link, found, err := resolveActor(ctx, tx, actor)
 				if err != nil {
 					return fmt.Errorf("resolve normalized action actor: %w", err)
@@ -276,6 +326,19 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 				normalizedID, link.personID, link.role, occurredAt, link.claimID); err != nil {
 				return fmt.Errorf("save normalized event person link: %w", err)
 			}
+		}
+	}
+	if identityGeneration {
+		pendingTag, err := tx.Exec(ctx, `
+			UPDATE raw_event_normalization_state
+			SET active_version = $2, pending_version = NULL, identity_operation_id = NULL, updated_at = now()
+			WHERE raw_event_id = $1 AND identity_operation_id = $3 AND pending_version = $4`,
+			claim.RawEventID, claim.NormalizerVersion, claim.IdentityOperationID, claim.NormalizerVersion)
+		if err != nil {
+			return fmt.Errorf("clear identity normalization pending state: %w", err)
+		}
+		if pendingTag.RowsAffected() != 1 {
+			return errors.New("identity normalization generation changed during completion")
 		}
 	}
 	tag, err := tx.Exec(ctx, `
