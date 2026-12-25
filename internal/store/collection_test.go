@@ -491,6 +491,110 @@ func TestStore_collectionJobClaimsAreExclusiveAndFenceStaleWorkers(t *testing.T)
 	}
 }
 
+func TestStore_collectionClaimReleaseClaimHonorsMaxAttempts(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	job := enqueueAttemptBoundedJob(t, s, 1)
+
+	claim, found, err := s.ClaimCollectionJob(ctx, "worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("ClaimCollectionJob = found %t, err %v; want true, nil", found, err)
+	}
+	if claim.Attempts != 1 || claim.MaxAttempts != 1 {
+		t.Fatalf("claimed attempts = %d/%d, want 1/1", claim.Attempts, claim.MaxAttempts)
+	}
+	if err := s.ReleaseCollectionJob(ctx, claim); err != nil {
+		t.Fatalf("ReleaseCollectionJob: %v", err)
+	}
+
+	var status, runStatus string
+	if err := s.db.QueryRow(ctx, `
+		SELECT j.status, sr.status FROM jobs j
+		JOIN sync_runs sr ON sr.id = j.sync_run_id WHERE j.id = $1`, job.ID).
+		Scan(&status, &runStatus); err != nil {
+		t.Fatalf("load released job and run: %v", err)
+	}
+	if status != "failed" || runStatus != "canceled" {
+		t.Errorf("released job and run statuses = %q, %q; want failed, canceled", status, runStatus)
+	}
+	if _, found, err := s.ClaimCollectionJob(ctx, "fresh-worker", time.Minute); err != nil || found {
+		t.Fatalf("ClaimCollectionJob(after release) = found %t, err %v; want false, nil", found, err)
+	}
+}
+
+func TestStore_releaseCollectionJobAtAttemptCap(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	job := enqueueAttemptBoundedJob(t, s, 2)
+
+	claim, found, err := s.ClaimCollectionJob(ctx, "worker-one", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("ClaimCollectionJob(first) = found %t, err %v; want true, nil", found, err)
+	}
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("RetryCollectionJob: %v", err)
+	}
+	claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("ClaimCollectionJob(second) = found %t, err %v; want true, nil", found, err)
+	}
+	if claim.Attempts != 2 || claim.MaxAttempts != 2 {
+		t.Fatalf("claimed attempts = %d/%d, want 2/2", claim.Attempts, claim.MaxAttempts)
+	}
+	if err := s.ReleaseCollectionJob(ctx, claim); err != nil {
+		t.Fatalf("ReleaseCollectionJob(at cap): %v", err)
+	}
+
+	var status, runStatus string
+	if err := s.db.QueryRow(ctx, `
+		SELECT j.status, sr.status FROM jobs j
+		JOIN sync_runs sr ON sr.id = j.sync_run_id WHERE j.id = $1`, job.ID).
+		Scan(&status, &runStatus); err != nil {
+		t.Fatalf("load released job and run: %v", err)
+	}
+	if status != "failed" || runStatus != "canceled" {
+		t.Errorf("released job and run statuses = %q, %q; want failed, canceled", status, runStatus)
+	}
+	if _, found, err := s.ClaimCollectionJob(ctx, "fresh-worker", time.Minute); err != nil || found {
+		t.Fatalf("ClaimCollectionJob(after release at cap) = found %t, err %v; want false, nil", found, err)
+	}
+}
+
+func TestStore_claimCollectionJobSkipsExhaustedQueuedJob(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	job := enqueueAttemptBoundedJob(t, s, 1)
+	if _, err := s.db.Exec(ctx, `
+		UPDATE jobs SET attempts = max_attempts WHERE id = $1`, job.ID); err != nil {
+		t.Fatalf("exhaust queued job: %v", err)
+	}
+
+	if _, found, err := s.ClaimCollectionJob(ctx, "worker", time.Minute); err != nil || found {
+		t.Fatalf("ClaimCollectionJob(exhausted queued) = found %t, err %v; want false, nil", found, err)
+	}
+}
+
+func enqueueAttemptBoundedJob(t *testing.T, s *Store, maxAttempts int) CollectionJob {
+	t.Helper()
+	ctx := t.Context()
+	person, err := s.CreatePerson(ctx, nil)
+	if err != nil {
+		t.Fatalf("CreatePerson: %v", err)
+	}
+	forge, err := s.CreateForgeInstance(ctx, "forge", "https://forge.example")
+	if err != nil {
+		t.Fatalf("CreateForgeInstance: %v", err)
+	}
+	job, err := s.EnqueueCollectionJob(ctx, CollectionJobInput{
+		PersonID: person.ID, ForgeInstanceID: forge.ID, SourceKey: "forge",
+		Window: event.Window{To: time.Now().UTC()}, MaxAttempts: maxAttempts,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueCollectionJob: %v", err)
+	}
+	return job
+}
+
 func TestStore_normalizationIsReplayableAndVersioned(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()

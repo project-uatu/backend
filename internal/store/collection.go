@@ -583,7 +583,8 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 		       window_start, window_end, cursor, due_at, attempts, max_attempts, sync_run_id
 		FROM jobs
 		WHERE ((status = 'queued' AND GREATEST(due_at, COALESCE(retry_at, due_at),
-		                                       COALESCE(rate_limit_reset_at, due_at)) <= now())
+		                                       COALESCE(rate_limit_reset_at, due_at)) <= now()
+		        AND attempts < max_attempts)
 		   OR (status = 'running' AND lease_expires_at <= now() AND attempts < max_attempts))
 		  AND (cardinality($1::text[]) = 0 OR source_key = ANY($1))
 		ORDER BY GREATEST(due_at, COALESCE(retry_at, due_at),
@@ -1147,7 +1148,8 @@ func (s *Store) FailCollectionJob(ctx context.Context, claim JobClaim, reason st
 	return nil
 }
 
-// ReleaseCollectionJob returns a canceled live job to the due queue.
+// ReleaseCollectionJob returns a canceled live job to the due queue, or marks
+// it failed when its configured attempt limit is exhausted.
 func (s *Store) ReleaseCollectionJob(ctx context.Context, claim JobClaim) (releaseErr error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -1158,8 +1160,12 @@ func (s *Store) ReleaseCollectionJob(ctx context.Context, claim JobClaim) (relea
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', due_at = now(), retry_at = NULL,
+		UPDATE jobs SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+		                due_at = now(), retry_at = NULL,
+		                rate_limit_reset_at = CASE WHEN attempts >= max_attempts THEN NULL ELSE rate_limit_reset_at END,
 		                lease_owner = '', lease_expires_at = NULL, fencing_token = NULL,
+		                last_error = CASE WHEN attempts >= max_attempts THEN 'maximum attempts exhausted after release'
+		                                  ELSE last_error END,
 		                updated_at = now()
 		WHERE id = $1 AND fencing_token = $2`, claim.ID, claim.Token); err != nil {
 		return fmt.Errorf("release canceled collection job: %w", err)
