@@ -20,7 +20,9 @@ GitLab.com and Codeberg are collected too. The person API takes an optional
 `POST /v1/persons/{id}/sync` accepts `?forge=`. Both forges identify accounts by
 their numeric ID, store only public projects and repositories, and need no
 token for public data. GitLab covers authored issues and merge requests, known
-public projects' releases and recent approval events. Codeberg is read from the
+public projects' releases and recent approval events. Approval events that
+GitLab hides (`403` or `404`) become a coverage gap; any other error, such as a
+rejected token, fails the page and is retried. Codeberg is read from the
 public activity feed (issues, pull requests, merges, reviews, releases) and its
 heatmap as aggregate counts; history the feed no longer reaches is reported as a
 coverage gap. Merge and review actions are attributed to the person who
