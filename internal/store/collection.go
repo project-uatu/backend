@@ -1078,7 +1078,7 @@ func (s *Store) enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobCla
 					  AND repository = ANY($3)
 					  AND (commit_scanned_through IS NULL OR commit_scanned_through < $4))`,
 				claim.ForgeInstanceID, claim.PersonID, selected,
-				completedThrough.Add(-7 * 24 * time.Hour).UTC()).Scan(&unscanned); err != nil {
+				completedThrough.Add(-7*24*time.Hour).UTC()).Scan(&unscanned); err != nil {
 				return fmt.Errorf("check commit scan repository progress: %w", err)
 			}
 		}
