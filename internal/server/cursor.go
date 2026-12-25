@@ -22,6 +22,8 @@ type pageCursor struct {
 	OccurredAt time.Time `json:"t,omitempty"`
 	Role       string    `json:"r,omitempty"`
 	Project    string    `json:"p,omitempty"`
+	Forge      string    `json:"h,omitempty"`
+	Count      int64     `json:"n,omitempty"`
 }
 
 func encodePageCursor(secret string, cursor pageCursor) (string, error) {

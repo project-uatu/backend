@@ -260,6 +260,72 @@ paths:
                 $ref: "#/components/schemas/ProjectPage"
         default:
           $ref: "#/components/responses/Error"
+  /v1/projects:
+    get:
+      operationId: listOrganizationProjects
+      summary: List projects recorded for all tracked people
+      description: >
+        Covers all recorded history. Search selects projects and keeps their
+        full totals. Totals can change between pages while collection runs.
+      parameters:
+        - name: q
+          in: query
+          description: Matches the project name, or a contributor's display name or login.
+          schema:
+            type: string
+            maxLength: 100
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [contributors, events, project]
+            default: contributors
+        - name: order
+          in: query
+          description: Defaults to asc when sorting by project and desc otherwise.
+          schema:
+            type: string
+            enum: [asc, desc]
+        - $ref: "#/components/parameters/limit100"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Organization project page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationProjectPage"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/projects/contributors:
+    get:
+      operationId: listProjectContributors
+      summary: List the people who contributed to one project
+      parameters:
+        - name: forge
+          in: query
+          required: true
+          description: Forge hostname, for example github.com.
+          schema:
+            type: string
+            maxLength: 253
+        - name: project
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 1000
+        - $ref: "#/components/parameters/limit100"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Contributor page, most events first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectContributorPage"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/coverage:
     get:
       operationId: getPersonCoverage
@@ -365,7 +431,7 @@ components:
     Error:
       description: >
         Error envelope. Depending on the route, status codes include 400, 401,
-        403, 404, 405, 409, 413, 415, and 500.
+        403, 404, 405, 409, 413, 415, 500, and 503.
       content:
         application/json:
           schema:
@@ -583,6 +649,71 @@ components:
             $ref: "#/components/schemas/Project"
         page:
           $ref: "#/components/schemas/Page"
+    ProjectContributor:
+      type: object
+      required: [id, event_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        event_count:
+          description: >
+            Distinct events in the project, including events shared with other
+            contributors. It depends on collection coverage and is not a
+            measure of performance.
+          type: integer
+          format: int64
+    ProjectContributorPage:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectContributor"
+        page:
+          $ref: "#/components/schemas/Page"
+    OrganizationProject:
+      type: object
+      required: [forge, project, event_count, contributor_count, contributors]
+      properties:
+        forge:
+          type: string
+        project:
+          type: string
+        event_count:
+          description: Distinct events. An event shared by several people counts once.
+          type: integer
+          format: int64
+        contributor_count:
+          type: integer
+          format: int64
+        contributors:
+          description: The contributors with the most events in this project.
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ProjectContributor"
+    OrganizationProjectPage:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrganizationProject"
+        page:
+          allOf:
+            - $ref: "#/components/schemas/Page"
+            - type: object
+              required: [total]
+              properties:
+                total:
+                  description: Number of projects that match q across all pages.
+                  type: integer
+                  format: int64
     SourceCoverage:
       type: object
       required: [source, status, gap_count, recorded_at]
