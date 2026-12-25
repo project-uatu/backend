@@ -121,11 +121,12 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		"page":  {strconv.Itoa(cursor.Page)},
 		"limit": {strconv.Itoa(commit.PageSize)},
 	}
-	if !request.Window.From.IsZero() {
-		query.Set("since", request.Window.From.UTC().Format(time.RFC3339))
+	window := cursor.Window(request)
+	if !window.From.IsZero() {
+		query.Set("since", window.From.UTC().Format(time.RFC3339))
 	}
-	if !request.Window.To.IsZero() {
-		query.Set("until", request.Window.To.UTC().Format(time.RFC3339))
+	if !window.To.IsZero() {
+		query.Set("until", window.To.UTC().Format(time.RFC3339))
 	}
 	path := fmt.Sprintf("/repos/%s/%s/commits", url.PathEscape(owner), url.PathEscape(name))
 	response, upstream, err := c.client.Get(ctx, path, query, quotaBucket)
@@ -134,10 +135,26 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendForgejoCommitGap(request, &report); err != nil {
+		if err := appendForgejoCommitGap(request, &report, repository, statusErr.StatusCode); err != nil {
 			return event.Page{}, report, err
 		}
 		advanceForgejoCommitRepository(&cursor)
+		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
+	}
+	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) &&
+		(cursor.Degraded() || request.CursorFailures >= commit.FailureRetries && c.repositoryReachable(ctx, owner, name, &report)) {
+		gaps, finished, err := cursor.NarrowAfterFailure(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		report.Gaps = append(report.Gaps, gaps...)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: commit.FailureAction(gaps, finished),
+			Status: statusErr.StatusCode, Window: window,
+		})
+		if finished {
+			advanceForgejoCommitRepository(&cursor)
+		}
 		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
 	}
 	if err != nil {
@@ -159,17 +176,20 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	}
 	cursor.Pages++
 	hasNext := strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Hasmore")), "true")
-	if cursor.Pages >= c.maxPages && hasNext {
+	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
 			"commit page limit reached for a repository", true)
 		if err != nil {
 			return event.Page{}, report, err
 		}
 		report.Gaps = append(report.Gaps, gap)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: "gave up: page limit", Window: request.Window,
+		})
 		advanceForgejoCommitRepository(&cursor)
 	} else if hasNext {
 		cursor.Page++
-	} else {
+	} else if !cursor.FinishRange() {
 		advanceForgejoCommitRepository(&cursor)
 	}
 	return finishForgejoCommitPage(events, cursor, len(repositories), report)
@@ -202,7 +222,7 @@ func (c *CommitConnector) verifyRepository(
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendForgejoCommitGap(request, report); err != nil {
+		if err := appendForgejoCommitGap(request, report, repository, statusErr.StatusCode); err != nil {
 			return false, "", err
 		}
 		advanceForgejoCommitRepository(cursor)
@@ -222,7 +242,7 @@ func (c *CommitConnector) verifyRepository(
 		return false, "", fmt.Errorf("decode Codeberg repository: %w", err)
 	}
 	if repo.ID <= 0 || repo.Private || repo.Fork || repo.FullName != repository {
-		if err := appendForgejoCommitGap(request, report); err != nil {
+		if err := appendForgejoCommitGap(request, report, repository, 0); err != nil {
 			return false, "", err
 		}
 		advanceForgejoCommitRepository(cursor)
@@ -271,13 +291,17 @@ func buildForgejoCommit(request event.PageRequest, repository string, repository
 	}, true, nil
 }
 
-func appendForgejoCommitGap(request event.PageRequest, report *event.FetchReport) error {
+func appendForgejoCommitGap(request event.PageRequest, report *event.FetchReport, repository string, status int) error {
 	gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
 		"repository is unavailable, not public, or a fork", true)
 	if err != nil {
 		return err
 	}
 	report.Gaps = append(report.Gaps, gap)
+	report.Skips = append(report.Skips, event.RepositorySkip{
+		Repository: repository, Action: "skipped: unavailable, not public, or a fork",
+		Status: status, Window: request.Window,
+	})
 	return nil
 }
 
@@ -287,6 +311,7 @@ func advanceForgejoCommitRepository(cursor *commit.Cursor) {
 	cursor.Pages = 0
 	cursor.RepositoryID = 0
 	cursor.Verified = false
+	cursor.Ranges = nil
 }
 
 func finishForgejoCommitPage(
@@ -300,4 +325,13 @@ func finishForgejoCommitPage(
 		return event.Page{}, report, err
 	}
 	return event.Page{Events: events, NextCursor: next}, report, nil
+}
+
+// repositoryReachable tells a failure of one repository's commit listing from
+// a forge outage: during an outage the repository itself fails as well.
+func (c *CommitConnector) repositoryReachable(ctx context.Context, owner, name string, report *event.FetchReport) bool {
+	path := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(name))
+	_, upstream, err := c.client.Get(ctx, path, nil, quotaBucket)
+	mergeReport(report, upstream)
+	return err == nil
 }

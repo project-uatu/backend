@@ -52,6 +52,8 @@ type PageRequest struct {
 	Window            Window
 	Cursor            string
 	PageSize          int
+	// CursorFailures counts consecutive failed fetches at Cursor.
+	CursorFailures int
 }
 
 // RawEvent is a source record before normalization.
@@ -106,6 +108,18 @@ type FetchReport struct {
 	ContributionCounts []ContributionCount `json:"contribution_counts,omitempty"`
 	CoverageScope      string              `json:"coverage_scope,omitempty"`
 	KnownRepositories  []string            `json:"known_repositories,omitempty"`
+	// Skips are logged for operators and never stored, because they name
+	// repositories.
+	Skips []RepositorySkip `json:"-"`
+}
+
+// RepositorySkip describes a repository that a connector skipped, narrowed or
+// gave up on.
+type RepositorySkip struct {
+	Repository string
+	Action     string
+	Status     int
+	Window     Window
 }
 
 // ContributionCount is an upstream aggregate observation, not a timeline event.

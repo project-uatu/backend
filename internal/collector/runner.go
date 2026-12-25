@@ -236,7 +236,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			IdentityKeys: claim.IdentityKeys, OnboardingLogin: claim.OnboardingLogin, Window: claim.Window,
 			Cursor: claim.Cursor, PageSize: r.options.PageSize,
 			AccountNodeID: claim.AccountNodeID, CurrentLogin: claim.CurrentAccountLogin,
-			KnownRepositories: claim.KnownRepositories,
+			KnownRepositories: claim.KnownRepositories, CursorFailures: claim.CursorFailures,
 		}
 		pageVersion := r.pageVersion(connector)
 		bucket := connector.QuotaBucket()
@@ -266,6 +266,14 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 		page, report, fetchErr := r.fetchPage(ctx, connector, request, claim)
 		if fetchErr == nil && page.ResolvedAccount != nil && claim.ScanMode == "backfill" && claim.Window.From.IsZero() {
 			claim.Window.From = page.ResolvedAccount.CreatedAt.UTC()
+		}
+		for _, skip := range report.Skips {
+			// Repository names are logged for operators only; coverage gaps
+			// and stored reports never carry them.
+			r.logger.WarnContext(ctx, "commit scan skipped part of a repository",
+				"source", source, "job_id", claim.ID, "repository", skip.Repository,
+				"action", skip.Action, "http_status", skip.Status,
+				"from", skip.Window.From, "to", skip.Window.To)
 		}
 		report = sanitizeFetchReport(report)
 		report.Requests++
@@ -368,6 +376,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			return nil
 		}
 		claim.Cursor = page.NextCursor
+		claim.CursorFailures = 0
 	}
 }
 

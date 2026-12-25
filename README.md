@@ -187,6 +187,16 @@ many repositories were skipped. Migrations `010` and `011` remove repository
 names from reasons stored by earlier releases. A replica still running the previous
 release during a rolling update can record a named reason until it is replaced.
 
+A repository whose commit listing keeps returning `500`, `502`, `503` or `504`
+does not stop the scan. After two retries, and only if the repository itself
+still answers, the collector halves the date range until the forge can serve
+it. A range of 30 days or less that still fails becomes a coverage gap, and all
+requests count against `UATU_COMMIT_MAX_PAGES`. When the forge itself is down
+the job retries as before and no gap is written. Whenever a scan skips or
+narrows a repository, the worker logs the repository, HTTP status and date
+range at warning level, so restrict access to worker logs accordingly.
+Migration `012` adds the `jobs.cursor_failures` counter this relies on.
+
 `serve` and `collect` do not change the database schema. Run `uatu migrate`
 once before starting or upgrading them; they refuse to start against a schema
 that lacks a migration they need. Concurrent `migrate` runs are serialized by a

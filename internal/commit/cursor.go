@@ -45,6 +45,9 @@ type Cursor struct {
 	RepositoryID  int64  `json:"repository_id,omitempty"`
 	Verified      bool   `json:"verified,omitempty"`
 	RepositorySet string `json:"repository_set,omitempty"`
+	// Ranges are the date ranges still to scan for the current repository once
+	// the forge failed to serve its whole window. The first one is active.
+	Ranges []Range `json:"ranges,omitempty"`
 }
 
 // RepositorySetHash identifies the selected repository list without storing paths in the cursor.
@@ -72,6 +75,11 @@ func DecodeCursor(value string) (Cursor, error) {
 	if cursor.Repository < 0 || cursor.Page < 1 || cursor.Pages < 0 ||
 		cursor.AuthorFilter < 0 || cursor.RepositoryID < 0 {
 		return Cursor{}, errors.New("invalid commit cursor position")
+	}
+	for _, pending := range cursor.Ranges {
+		if pending.From.IsZero() || !pending.From.Before(pending.To) {
+			return Cursor{}, errors.New("invalid commit cursor range")
+		}
 	}
 	if cursor.RepositorySet != "" {
 		value, err := hex.DecodeString(cursor.RepositorySet)
@@ -107,14 +115,8 @@ func SelectRepositories(repositories []string, maximum int) ([]string, bool, err
 
 // CoverageGap creates a bounded gap for a source limit or unavailable interval.
 func CoverageGap(request event.PageRequest, floor time.Time, reason string, boundary bool) (event.Gap, error) {
-	from, to := request.Window.From.UTC(), request.Window.To.UTC()
-	if from.IsZero() {
-		from = floor.UTC()
-	}
-	if to.IsZero() {
-		to = time.Now().UTC()
-	}
-	if reason == "" || from.IsZero() || !from.Before(to) {
+	from, to, err := scanWindow(request, floor)
+	if reason == "" || err != nil {
 		return event.Gap{}, errors.New("commit coverage gap requires a valid range and reason")
 	}
 	return event.Gap{From: from, To: to, Reason: reason, Boundary: boundary}, nil

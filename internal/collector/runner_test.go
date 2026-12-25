@@ -296,6 +296,57 @@ func TestRunner_RunOnce_persistsBoundedPages(t *testing.T) {
 	}
 }
 
+func TestRunner_RunOnce_passesCursorFailuresAndLogsSkippedRepositories(t *testing.T) {
+	instanceID := uuid.New()
+	storeStub := &runnerStore{collectionClaim: &store.JobClaim{
+		CollectionJob: store.CollectionJob{
+			ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: instanceID, SourceKey: "test",
+			ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
+			Cursor: "stuck", CursorFailures: 2,
+		},
+		Token: uuid.New(), SyncRunID: uuid.New(),
+	}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
+	connector := &pageConnector{
+		source: "test", bucket: "test:shared",
+		fetch: func(_ context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
+			if request.Cursor != "stuck" {
+				return event.Page{Done: true}, event.FetchReport{}, nil
+			}
+			return event.Page{NextCursor: "next"}, event.FetchReport{Skips: []event.RepositorySkip{{
+				Repository: "org/failing", Action: "narrowed date range: server errors", Status: 500,
+			}}}, nil
+		},
+	}
+	var logs strings.Builder
+	runner, err := NewRunner(storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}), slog.New(slog.NewTextHandler(&logs, nil)), RunnerOptions{Owner: "test-worker"})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if worked, err := runner.RunOnce(t.Context()); err != nil || !worked {
+		t.Fatalf("RunOnce() = %t, %v; want true, nil", worked, err)
+	}
+	if len(connector.requests) != 2 || connector.requests[0].CursorFailures != 2 || connector.requests[1].CursorFailures != 0 {
+		t.Errorf("connector requests = %+v, want 2 failures at the claimed cursor and none after it advanced", connector.requests)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "repository=org/failing") ||
+		!strings.Contains(got, "http_status=500") {
+		t.Errorf("logs = %q, want a warning naming the repository and status", got)
+	}
+	var stored []byte
+	for _, page := range storeStub.pages {
+		report, err := json.Marshal(page.report)
+		if err != nil {
+			t.Fatalf("encode persisted report: %v", err)
+		}
+		stored = append(stored, report...)
+	}
+	if strings.Contains(string(stored), "org/failing") {
+		t.Errorf("stored report %s names the repository", stored)
+	}
+}
+
 func TestRunner_RunOnce_persistsPartialReportAndRetriesWithoutAdvancingCursor(t *testing.T) {
 	instanceID := uuid.New()
 	fetchErr := errors.New("private upstream detail")

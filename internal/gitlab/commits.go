@@ -130,11 +130,12 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		"page":     {strconv.Itoa(cursor.Page)},
 		"per_page": {strconv.Itoa(commit.PageSize)},
 	}
-	if !request.Window.From.IsZero() {
-		query.Set("since", request.Window.From.UTC().Format(time.RFC3339))
+	window := cursor.Window(request)
+	if !window.From.IsZero() {
+		query.Set("since", window.From.UTC().Format(time.RFC3339))
 	}
-	if !request.Window.To.IsZero() {
-		query.Set("until", request.Window.To.UTC().Format(time.RFC3339))
+	if !window.To.IsZero() {
+		query.Set("until", window.To.UTC().Format(time.RFC3339))
 	}
 	path := fmt.Sprintf("/projects/%s/repository/commits", url.PathEscape(repository))
 	response, upstream, err := c.client.Get(ctx, path, query, quotaBucket)
@@ -143,10 +144,26 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, &report); err != nil {
+		if err := appendProjectGap(request, &report, repository, statusErr.StatusCode); err != nil {
 			return event.Page{}, report, err
 		}
 		advanceCommitRepository(&cursor)
+		return finishGitLabCommitPage(nil, cursor, len(repositories), report)
+	}
+	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) &&
+		(cursor.Degraded() || request.CursorFailures >= commit.FailureRetries && c.repositoryReachable(ctx, repository, &report)) {
+		gaps, finished, err := cursor.NarrowAfterFailure(request, floorDate, c.maxPages)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		report.Gaps = append(report.Gaps, gaps...)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: commit.FailureAction(gaps, finished),
+			Status: statusErr.StatusCode, Window: window,
+		})
+		if finished {
+			advanceCommitRepository(&cursor)
+		}
 		return finishGitLabCommitPage(nil, cursor, len(repositories), report)
 	}
 	if err != nil {
@@ -175,17 +192,20 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			return event.Page{Events: events}, report, errors.New("GitLab returned an invalid next-page header")
 		}
 	}
-	if cursor.Pages >= c.maxPages && hasNext {
+	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
 		gap, err := commit.CoverageGap(request, floorDate,
 			"commit page limit reached for a repository", true)
 		if err != nil {
 			return event.Page{}, report, err
 		}
 		report.Gaps = append(report.Gaps, gap)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: "gave up: page limit", Window: request.Window,
+		})
 		advanceCommitRepository(&cursor)
 	} else if hasNext {
 		cursor.Page, _ = strconv.Atoi(nextPage)
-	} else {
+	} else if !cursor.FinishRange() {
 		advanceCommitRepository(&cursor)
 	}
 	return finishGitLabCommitPage(events, cursor, len(repositories), report)
@@ -210,7 +230,7 @@ func (c *CommitConnector) verifyProject(
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, report); err != nil {
+		if err := appendProjectGap(request, report, repository, statusErr.StatusCode); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -232,7 +252,7 @@ func (c *CommitConnector) verifyProject(
 	}
 	if project.ID <= 0 || project.Path != repository || project.Visibility != "public" ||
 		project.ForkedFrom != nil {
-		if err := appendProjectGap(request, report); err != nil {
+		if err := appendProjectGap(request, report, repository, 0); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -282,13 +302,17 @@ func hasAssignedEmail(request event.PageRequest) bool {
 	return false
 }
 
-func appendProjectGap(request event.PageRequest, report *event.FetchReport) error {
+func appendProjectGap(request event.PageRequest, report *event.FetchReport, repository string, status int) error {
 	gap, err := commit.CoverageGap(request, floorDate,
 		"repository is unavailable, not public, or a fork", true)
 	if err != nil {
 		return err
 	}
 	report.Gaps = append(report.Gaps, gap)
+	report.Skips = append(report.Skips, event.RepositorySkip{
+		Repository: repository, Action: "skipped: unavailable, not public, or a fork",
+		Status: status, Window: request.Window,
+	})
 	return nil
 }
 
@@ -298,6 +322,7 @@ func advanceCommitRepository(cursor *commit.Cursor) {
 	cursor.Pages = 0
 	cursor.RepositoryID = 0
 	cursor.Verified = false
+	cursor.Ranges = nil
 }
 
 func finishGitLabCommitPage(
@@ -311,4 +336,12 @@ func finishGitLabCommitPage(
 		return event.Page{}, report, err
 	}
 	return event.Page{Events: events, NextCursor: next}, report, nil
+}
+
+// repositoryReachable tells a failure of one project's commit listing from a
+// forge outage: during an outage the project itself fails as well.
+func (c *CommitConnector) repositoryReachable(ctx context.Context, repository string, report *event.FetchReport) bool {
+	_, upstream, err := c.client.Get(ctx, "/projects/"+url.PathEscape(repository), nil, quotaBucket)
+	mergeReport(report, upstream)
+	return err == nil
 }

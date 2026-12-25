@@ -139,6 +139,20 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 	if claim.Cursor != "page-2" {
 		t.Errorf("retried job cursor = %q, want page-2", claim.Cursor)
 	}
+	if claim.CursorFailures != 1 {
+		t.Errorf("retried job cursor failures = %d, want 1 after one failed fetch", claim.CursorFailures)
+	}
+	if _, err := s.PersistCollectionPage(ctx, claim, event.Page{NextCursor: "page-3"},
+		event.FetchReport{}, true, 1, uuid.Nil); err != nil {
+		t.Fatalf("PersistCollectionPage(after retry): %v", err)
+	}
+	var cursorFailures int
+	if err := s.db.QueryRow(ctx, `SELECT cursor_failures FROM jobs WHERE id = $1`, claim.ID).Scan(&cursorFailures); err != nil {
+		t.Fatalf("load cursor failures: %v", err)
+	}
+	if cursorFailures != 0 {
+		t.Errorf("cursor failures = %d, want 0 once the cursor advanced", cursorFailures)
+	}
 	if done, err := s.PersistCollectionPage(ctx, claim, event.Page{Done: true},
 		event.FetchReport{CoverageScope: "public repository activity"}, true, 1, uuid.Nil); err != nil || !done {
 		t.Fatalf("PersistCollectionPage(final) = done %t, err %v; want true, nil", done, err)

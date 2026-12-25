@@ -42,8 +42,10 @@ type CollectionJob struct {
 	DueAt           time.Time
 	Attempts        int
 	MaxAttempts     int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// CursorFailures counts consecutive failed fetches at Cursor.
+	CursorFailures int
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // CollectionJobInput describes collection work to enqueue.
@@ -583,7 +585,8 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 	var windowStart *time.Time
 	err = tx.QueryRow(ctx, `
 		SELECT id, person_id, forge_instance_id, source_key, scan_mode, onboarding_login,
-		       window_start, window_end, cursor, due_at, attempts, max_attempts, sync_run_id
+		       window_start, window_end, cursor, due_at, attempts, max_attempts, sync_run_id,
+		       cursor_failures
 		FROM jobs
 		WHERE ((status = 'queued' AND GREATEST(due_at, COALESCE(retry_at, due_at),
 		                                       COALESCE(rate_limit_reset_at, due_at)) <= now()
@@ -595,7 +598,7 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 		LIMIT 1
 		FOR UPDATE SKIP LOCKED`, append([]string{}, sources...)).Scan(&job.ID, &job.PersonID, &job.ForgeInstanceID, &job.SourceKey,
 		&job.ScanMode, &job.OnboardingLogin, &windowStart, &job.Window.To, &job.Cursor, &job.DueAt,
-		&job.Attempts, &job.MaxAttempts, &oldRunID)
+		&job.Attempts, &job.MaxAttempts, &oldRunID, &job.CursorFailures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := tx.Commit(ctx); err != nil {
 			return JobClaim{}, false, fmt.Errorf("commit empty collection claim: %w", err)
@@ -1066,7 +1069,7 @@ func (s *Store) RetryCollectionJob(ctx context.Context, claim JobClaim, cause er
 		SET status = $3, retry_at = CASE WHEN $3 = 'queued' THEN $4::timestamptz ELSE NULL END,
 		    rate_limit_reset_at = CASE WHEN $3 = 'queued' THEN $4::timestamptz ELSE NULL END,
 		    lease_owner = '', lease_expires_at = NULL, fencing_token = NULL,
-		    last_error = $5, updated_at = now()
+		    last_error = $5, cursor_failures = cursor_failures + 1, updated_at = now()
 		WHERE id = $1 AND status = 'running' AND fencing_token = $2`,
 		claim.ID, claim.Token, status, retryAt.UTC(), cause.Error())
 	if err != nil {
@@ -1374,7 +1377,9 @@ func advanceCollectionCursor(ctx context.Context, tx pgx.Tx, claim JobClaim, cur
 		return fmt.Errorf("advance collection checkpoint: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE jobs SET cursor = $3, updated_at = now()
+		UPDATE jobs
+		SET cursor_failures = CASE WHEN cursor = $3 THEN cursor_failures ELSE 0 END,
+		    cursor = $3, updated_at = now()
 		WHERE id = $1 AND fencing_token = $2`, claim.ID, claim.Token, cursor); err != nil {
 		return fmt.Errorf("advance collection job cursor: %w", err)
 	}
