@@ -90,6 +90,17 @@ contract is documented in [OpenAPI](docs/openapi/v1.yaml).
 source coverage and all-time project count to the list. Older releases reject
 the parameter, so finish a rolling update before clients depend on it.
 
+`GET /v1/projects` lists projects across all tracked people, with event totals
+and each project's ten most active contributors. `GET /v1/projects/contributors`
+returns the complete list for one `forge` and `project`. Both are computed from
+stored events on each request and return `503` after five seconds.
+
+The project list reads every stored event link, so its cost grows with history.
+With 500 people and one million events, 95% of requests for 100 projects took
+under 0.75 seconds on PostgreSQL 17 with default settings. That needs two free
+parallel workers; without them the same request takes about two seconds. With
+ten million events the list exceeds the time limit and returns `503`.
+
 `from` and `to` are required RFC3339 timestamps for activity, coverage and
 counts; activity uses the half-open range `[from,to)`, with a default page size
 of 100 and maximum 500. Requests require a bearer token:
@@ -132,6 +143,10 @@ Migration `007` renames the GitHub-named tables to `source_accounts` and
 previous release keeps working during a rolling update. Do not create GitLab or
 Codeberg work until every replica runs this release; the previous release has no
 connector for those sources. A later release drops the views.
+
+Migration `009` rebuilds one key and adds two indexes for the project list.
+Collection and API reads wait while it runs: about one second for one million
+events.
 
 `serve` and `collect` do not change the database schema. Run `uatu migrate`
 once before starting or upgrading them; they refuse to start against a schema

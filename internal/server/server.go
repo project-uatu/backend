@@ -55,6 +55,7 @@ func newHealthMux(ready ReadyFunc, logger *slog.Logger) *http.ServeMux {
 type pageMetadata struct {
 	NextCursor string `json:"next_cursor,omitempty"`
 	HasMore    bool   `json:"has_more"`
+	Total      *int64 `json:"total,omitempty"`
 }
 
 // NewHandler returns the HTTP handler for health and authenticated API routes.
@@ -72,6 +73,8 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		"/v1/persons/{id}/projects",
 		"/v1/persons/{id}/coverage",
 		"/v1/persons/{id}/counts",
+		"/v1/projects",
+		"/v1/projects/contributors",
 		"/v1/jobs/{id}",
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +241,8 @@ func writeError(w http.ResponseWriter, r *http.Request, logger apiLogger, status
 		code = "method_not_allowed"
 	case http.StatusTooManyRequests:
 		code = "rate_limited"
+	case http.StatusServiceUnavailable:
+		code = "unavailable"
 	}
 	writeAuthError(w, logger, r.Header.Get("X-Request-ID"), status, code, message)
 }

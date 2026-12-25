@@ -41,6 +41,8 @@ type apiStore interface {
 	ActivityPage(context.Context, store.ActivityFilter) (store.ActivityPage, error)
 	PersonSummaryByYear(context.Context, uuid.UUID) ([]store.PersonSummary, error)
 	PersonProjects(context.Context, uuid.UUID, *time.Time, *time.Time, string, int) ([]store.ProjectSummary, bool, error)
+	OrganizationProjects(context.Context, store.OrganizationProjectFilter) (store.OrganizationProjectPage, error)
+	ProjectContributors(context.Context, string, string, *store.ProjectContributorCursor, int) ([]store.ProjectContributor, bool, error)
 }
 
 type personResponse struct {
@@ -125,6 +127,8 @@ func registerAPI(mux *http.ServeMux, s apiStore, logger apiLogger) {
 	mux.HandleFunc("GET /v1/persons/{id}/activity", activityPageHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}/summary", summaryHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}/projects", projectsHandler(s, logger))
+	mux.HandleFunc("GET /v1/projects", organizationProjectsHandler(s, logger))
+	mux.HandleFunc("GET /v1/projects/contributors", projectContributorsHandler(s, logger))
 }
 
 func listPersonsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
