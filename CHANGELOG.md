@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.3.0](https://github.com/project-uatu/backend/compare/v0.2.0...v0.3.0) (2026-12-25)
+
+
+### Features
+
+* add organization project list ([13ec71f](https://github.com/project-uatu/backend/commit/13ec71ffe744bb9765f36020d2c91f3fa84cd722))
+* add organization project list ([#41](https://github.com/project-uatu/backend/issues/41)) ([3eff918](https://github.com/project-uatu/backend/commit/3eff91886b6f30d72933cbdf83acfa95cf74457b))
+* include source coverage and project counts in person list ([4dce4bc](https://github.com/project-uatu/backend/commit/4dce4bc8da6deb4c3818de190323157fe515623a))
+* include source coverage and project counts in person list ([#40](https://github.com/project-uatu/backend/issues/40)) ([383269c](https://github.com/project-uatu/backend/commit/383269c9c43c614a9ee570b2fcac9c60f9f3a16c))
+
+
+### Bug Fixes
+
+* **api:** leave no persistent state for rejected requests ([8476fff](https://github.com/project-uatu/backend/commit/8476fffed1e57ed787e76fca30379033ca65fd22))
+* **collector:** fail permanent normalization errors immediately ([04ac981](https://github.com/project-uatu/backend/commit/04ac981d2247e2ab5a0c0f68c892f8e263b83fab))
+* **collector:** preserve joined errors from failed pages ([3efdd36](https://github.com/project-uatu/backend/commit/3efdd36c50fde60c887cd6eb323f9841e0fc188c))
+* **github:** follow link headers for search pagination ([6539f21](https://github.com/project-uatu/backend/commit/6539f21f4df1ee9c16a4858da1758621bc869683))
+* **github:** record a gap when a repository returns 404 ([6d1d2ce](https://github.com/project-uatu/backend/commit/6d1d2cef487a5c12292d56060181bf6aed23efbb))
+* **github:** reject history cursors with invalid task dates ([78e9b41](https://github.com/project-uatu/backend/commit/78e9b414f66b114557b812cd66bba55aeb863833))
+* reject malformed and cross-forge actor identities ([cb546a5](https://github.com/project-uatu/backend/commit/cb546a5e28862e56ce78a962cdadfff539fa6ac0))
+* **server:** return 201 for person create once the commit succeeds ([563db50](https://github.com/project-uatu/backend/commit/563db50c5824590ea94df697a71a6c624b204886))
+* **server:** send allow header with 405 responses ([1795df4](https://github.com/project-uatu/backend/commit/1795df48fb56b8bcb8959241d115f6e09f7c10b4))
+* **server:** wait for active handlers before closing the database ([004fe9c](https://github.com/project-uatu/backend/commit/004fe9c1582e68c66af0d156fa610d437dcbca76))
+* **store:** default collection job due time to the database clock ([05652be](https://github.com/project-uatu/backend/commit/05652be9f3696779bb6265e294b82566afc5326e))
+* **store:** enforce the collection idempotency contract ([abf45f5](https://github.com/project-uatu/backend/commit/abf45f55d6c6e3a088c69e3a371c2f6d9c241858))
+* **store:** quarantine legacy malformed actor rows at claim time ([d80af9c](https://github.com/project-uatu/backend/commit/d80af9c67d3bf65d978c306ec05a02099bc59c44))
+* **store:** stop claiming collection jobs at the attempt limit ([dd768b7](https://github.com/project-uatu/backend/commit/dd768b70a6f538f0964915d52d503fba91e6c4dd))
+
 ## [0.2.0](https://github.com/project-uatu/backend/compare/v0.1.0...v0.2.0) (2026-10-22)
 
 
