@@ -61,7 +61,11 @@ func TestLoad_readsEnvironment(t *testing.T) {
 		got.GitHubToken != "test-token" ||
 		got.CommitMaxRepos != 75 || got.CommitMaxPages != 30 ||
 		!reflect.DeepEqual(got.Users, []string{"alice", "bob"}) {
-		t.Errorf("Load = %+v, want configured values", got)
+		t.Errorf("Load mismatch: databaseURLMatches=%t apiKeyMatches=%t gitHubTokenMatches=%t; non-secret values: databaseSSLMode=%q databaseMinConns=%d databaseMaxConns=%d databaseConnectTimeout=%s address=%q corsOrigins=%v commitMaxRepos=%d commitMaxPages=%d users=%v; want configured values",
+			got.DatabaseURL == "postgres://uatu:secret@localhost/uatu",
+			got.APIKey == "01234567890123456789012345678901", got.GitHubToken == "test-token",
+			got.DatabaseSSLMode, got.DatabaseMinConns, got.DatabaseMaxConns, got.DatabaseConnectTimeout,
+			got.Address, got.CORSOrigins, got.CommitMaxRepos, got.CommitMaxPages, got.Users)
 	}
 }
 
@@ -84,7 +88,8 @@ func TestLoad_defaultsDatabasePool(t *testing.T) {
 		got.DatabaseMinConns != 0 ||
 		got.DatabaseMaxConns != 10 ||
 		got.DatabaseConnectTimeout != 5*time.Second {
-		t.Errorf("Load database defaults = %+v, want secure TLS and default pool values", got)
+		t.Errorf("Load database defaults = SSL mode %q, min conns %d, max conns %d, connect timeout %s; want verify-full, 0, 10, and 5s",
+			got.DatabaseSSLMode, got.DatabaseMinConns, got.DatabaseMaxConns, got.DatabaseConnectTimeout)
 	}
 	if got.CommitMaxRepos != 50 || got.CommitMaxPages != 20 {
 		t.Errorf("Load commit limits = %d repos, %d pages, want 50 and 20",
@@ -189,7 +194,8 @@ func TestLoad_forgeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.Forges) != 3 || cfg.GitLabToken != "gl" || cfg.CodebergToken != "cb" {
-		t.Errorf("defaults = %+v, want all forges and tokens", cfg)
+		t.Errorf("defaults = forges %v, GitLab token configured %t, Codeberg token configured %t; want all forges and tokens",
+			cfg.Forges, cfg.GitLabToken != "", cfg.CodebergToken != "")
 	}
 	t.Setenv("UATU_FORGES", "gitlab.com, Codeberg.org")
 	cfg, err = Load()

@@ -94,16 +94,16 @@ func TestCommitConnector_pagesAndMatchesLinkedAccount(t *testing.T) {
 }
 
 func TestCommitConnector_skipsPrivateRepository(t *testing.T) {
-	testCommitConnector_skipsRepository(t, `{"id":11,"full_name":"org/app","private":true}`)
+	testCommitConnectorSkipsRepository(t, `{"id":11,"full_name":"org/app","private":true}`)
 }
 
 func TestCommitConnector_skipsFork(t *testing.T) {
-	testCommitConnector_skipsRepository(t, `{"id":11,"full_name":"org/app","private":false,"fork":true}`)
+	testCommitConnectorSkipsRepository(t, `{"id":11,"full_name":"org/app","private":false,"fork":true}`)
 }
 
-func testCommitConnector_skipsRepository(t *testing.T, metadata string) {
+func testCommitConnectorSkipsRepository(t *testing.T, metadata string) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(metadata))
 	}))
 	defer server.Close()

@@ -112,7 +112,7 @@ func TestCommitConnector_requiresAssignedEmail(t *testing.T) {
 }
 
 func TestCommitConnector_skipsForkProject(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":9,"path_with_namespace":"team/app","visibility":"public","forked_from_project":{"id":8}}`))
 	}))
 	defer server.Close()

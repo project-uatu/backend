@@ -135,7 +135,7 @@ func (s *runnerStore) RetryNormalizationJob(context.Context, store.Normalization
 	return nil
 }
 
-func (*runnerStore) FailNormalizationJob(context.Context, store.NormalizationClaim, string) error {
+func (s *runnerStore) FailNormalizationJob(context.Context, store.NormalizationClaim, string) error {
 	return nil
 }
 
