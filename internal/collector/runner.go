@@ -197,9 +197,9 @@ func (r *Runner) Run(ctx context.Context) error {
 		worked, err := r.RunOnce(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return errors.Join(err, ctx.Err())
 			}
-			r.logger.ErrorContext(ctx, "collection poll failed; retrying", "err", err)
+			r.logger.ErrorContext(ctx, "collection poll failed; retrying", "err", safeFetchFailure(err))
 			worked = false
 		}
 		if worked {
@@ -267,7 +267,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 		report.Requests++
 		report.Pages++
 		if report.RateLimitBucket != "" && bucket != "" && report.RateLimitBucket != bucket {
-			fetchErr = fmt.Errorf("%w: unexpected rate-limit bucket", ErrInvalidConnectorPage)
+			fetchErr = errors.Join(fetchErr, fmt.Errorf("%w: unexpected rate-limit bucket", ErrInvalidConnectorPage))
 		}
 		if bucket != "" {
 			report.RateLimitBucket = bucket
@@ -312,18 +312,25 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 					persistErr = errors.Join(persistErr, fmt.Errorf("settle quota reservation: %w", releaseErr))
 				}
 			}
-			if errors.Is(fetchErr, context.Canceled) && ctx.Err() != nil {
-				return r.releaseCanceledJob(ctx, claim, ctx.Err())
+			if persistErr != nil {
+				persistErr = fmt.Errorf("persist partial collection page: %w", persistErr)
+			}
+			if cancelCause := ctx.Err(); cancelCause != nil {
+				return r.releaseCanceledJob(ctx, claim, errors.Join(fetchErr, cancelCause, persistErr))
 			}
 			if persistErr != nil {
-				return errors.Join(fmt.Errorf("persist partial collection page: %w", persistErr), fetchErr)
+				return errors.Join(persistErr, fetchErr)
 			}
 			retryAt := nextRetry(claim.Attempts)
 			if report.RateLimitRemaining != nil && *report.RateLimitRemaining == 0 &&
 				report.RateLimitResetAt != nil && report.RateLimitResetAt.After(retryAt) {
 				retryAt = *report.RateLimitResetAt
 			}
-			return r.store.RetryCollectionJob(ctx, claim, errors.New(safeFetchFailure(fetchErr)), retryAt)
+			retryErr := r.store.RetryCollectionJob(ctx, claim, sanitizeFetchError(fetchErr), retryAt)
+			if retryErr != nil {
+				return errors.Join(fetchErr, retryErr)
+			}
+			return nil
 		}
 		done, err := r.store.PersistCollectionPage(
 			ctx, claim, page, report, true, pageVersion, reservationID)
@@ -389,31 +396,36 @@ func (r *Runner) fetchPage(ctx context.Context, connector Connector, request eve
 			}
 		}
 	})
-	page, report, err := connector.FetchPage(fetchCtx, request)
+	page, report, fetchErr := connector.FetchPage(fetchCtx, request)
+	fetchErr = sanitizeFetchError(fetchErr)
 	cancel()
 	heartbeat.Wait()
+
+	var pageErr error
+	switch {
+	case len(page.Events) > request.PageSize:
+		page.Events = validatedEvents(page.Events[:request.PageSize], request)
+		pageErr = fmt.Errorf("%w: connector returned more events than the requested page size", ErrInvalidConnectorPage)
+	case fetchErr != nil:
+		page.Events = validatedEvents(page.Events, request)
+	case !page.Done && (page.NextCursor == "" || page.NextCursor == request.Cursor):
+		page.Events = validatedEvents(page.Events, request)
+		pageErr = fmt.Errorf("%w: connector page did not advance its cursor", ErrInvalidConnectorPage)
+	default:
+		validated := validatedEvents(page.Events, request)
+		if len(validated) != len(page.Events) {
+			page.Events = validated
+			pageErr = fmt.Errorf("%w: invalid source event", ErrInvalidConnectorPage)
+		}
+	}
+
+	var heartbeatErr error
 	select {
-	case heartbeatErr := <-heartbeatErrors:
-		return page, report, fmt.Errorf("maintain collection lease: %w", heartbeatErr)
+	case heartbeatErr = <-heartbeatErrors:
+		heartbeatErr = fmt.Errorf("maintain collection lease: %w", heartbeatErr)
 	default:
 	}
-	if len(page.Events) > request.PageSize {
-		page.Events = validatedEvents(page.Events[:request.PageSize], request)
-		return page, report, fmt.Errorf("%w: connector returned more events than the requested page size", ErrInvalidConnectorPage)
-	}
-	if err != nil {
-		page.Events = validatedEvents(page.Events, request)
-		return page, report, err
-	}
-	if !page.Done && (page.NextCursor == "" || page.NextCursor == request.Cursor) {
-		page.Events = validatedEvents(page.Events, request)
-		return page, report, fmt.Errorf("%w: connector page did not advance its cursor", ErrInvalidConnectorPage)
-	}
-	if len(validatedEvents(page.Events, request)) != len(page.Events) {
-		page.Events = validatedEvents(page.Events, request)
-		return page, report, fmt.Errorf("%w: invalid source event", ErrInvalidConnectorPage)
-	}
-	return page, report, nil
+	return page, report, errors.Join(fetchErr, pageErr, heartbeatErr)
 }
 
 func validatedEvents(events []event.RawEvent, request event.PageRequest) []event.RawEvent {
@@ -454,12 +466,20 @@ func (r *Runner) processNormalization(ctx context.Context, claim store.Normaliza
 		}
 	})
 	actions, normalizeErr := r.normalizer.Normalize(claim.Event)
+	normalizeErr = sanitizeFetchError(normalizeErr)
 	cancel()
 	heartbeat.Wait()
+	var heartbeatErr error
 	select {
-	case heartbeatErr := <-heartbeatErrors:
-		return fmt.Errorf("maintain normalization lease: %w", heartbeatErr)
+	case heartbeatErr = <-heartbeatErrors:
+		heartbeatErr = fmt.Errorf("maintain normalization lease: %w", heartbeatErr)
 	default:
+	}
+	if heartbeatErr != nil {
+		if normalizeErr != nil {
+			return errors.Join(heartbeatErr, fmt.Errorf("normalize raw event: %w", normalizeErr))
+		}
+		return heartbeatErr
 	}
 	if normalizeErr != nil {
 		retryAt := nextRetry(claim.Attempts)
@@ -517,6 +537,23 @@ func safeFetchFailure(err error) string {
 	default:
 		return "upstream or normalization operation failed"
 	}
+}
+
+// safeFetchError keeps upstream details out of formatted errors while
+// retaining the cause for errors.Is and errors.As during recovery.
+type safeFetchError struct {
+	cause   error
+	message string
+}
+
+func (e safeFetchError) Error() string { return e.message }
+func (e safeFetchError) Unwrap() error { return e.cause }
+
+func sanitizeFetchError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return safeFetchError{cause: err, message: safeFetchFailure(err)}
 }
 
 func sanitizeFetchReport(report event.FetchReport) event.FetchReport {

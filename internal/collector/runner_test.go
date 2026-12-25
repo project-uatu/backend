@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,16 +26,22 @@ type runnerStore struct {
 	persistErrors         []error
 	retryCause            error
 	retryAt               time.Time
+	retryErr              error
 	deferredAt            time.Time
 	failedReason          string
 	failCalls             int
 	released              bool
+	releaseErr            error
 	quota                 store.QuotaReservation
 	quotaBucket           string
+	releaseQuotaErr       error
 	completed             int
 	normalizedRetry       int
 	collectionRenewals    int
+	collectionRenewErr    error
 	normalizationRenewals int
+	normalizationRenewErr error
+	normalizationRenewed  chan struct{}
 	releasedQuota         int
 	claimErr              error
 	claimErrs             int
@@ -65,7 +72,7 @@ func (s *runnerStore) ClaimCollectionJobForSources(context.Context, string, time
 
 func (s *runnerStore) RenewCollectionLease(context.Context, store.JobClaim, time.Duration) error {
 	s.collectionRenewals++
-	return nil
+	return s.collectionRenewErr
 }
 
 func (s *runnerStore) PersistCollectionPage(_ context.Context, claim store.JobClaim, page event.Page, report event.FetchReport, successful bool, _ int, _ uuid.UUID) (bool, error) {
@@ -85,7 +92,7 @@ func (s *runnerStore) PersistCollectionPage(_ context.Context, claim store.JobCl
 
 func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time) error {
 	s.retryCause, s.retryAt = cause, retryAt
-	return nil
+	return s.retryErr
 }
 
 func (s *runnerStore) DeferCollectionJob(_ context.Context, _ store.JobClaim, retryAt time.Time) error {
@@ -101,7 +108,7 @@ func (s *runnerStore) FailCollectionJob(_ context.Context, _ store.JobClaim, rea
 
 func (s *runnerStore) ReleaseCollectionJob(context.Context, store.JobClaim) error {
 	s.released = true
-	return nil
+	return s.releaseErr
 }
 
 func (s *runnerStore) ClaimNormalizationJob(_ context.Context, _ string, version int, _ time.Duration) (store.NormalizationClaim, bool, error) {
@@ -122,7 +129,10 @@ func (s *runnerStore) ClaimNormalizationJob(_ context.Context, _ string, version
 
 func (s *runnerStore) RenewNormalizationLease(context.Context, store.NormalizationClaim, time.Duration) error {
 	s.normalizationRenewals++
-	return nil
+	if s.normalizationRenewed != nil {
+		close(s.normalizationRenewed)
+	}
+	return s.normalizationRenewErr
 }
 
 func (s *runnerStore) CompleteNormalization(context.Context, store.NormalizationClaim, []event.Action) error {
@@ -146,7 +156,7 @@ func (s *runnerStore) ReserveRateLimit(_ context.Context, bucket string, _ store
 
 func (s *runnerStore) ReleaseRateLimit(context.Context, uuid.UUID) error {
 	s.releasedQuota++
-	return nil
+	return s.releaseQuotaErr
 }
 
 type pageConnector struct {
@@ -373,6 +383,7 @@ func TestRunner_DrainFailsConflictingOnboardingAndContinues(t *testing.T) {
 
 func TestRunner_RunOnce_boundsEventsOnFetchError(t *testing.T) {
 	instanceID := uuid.New()
+	fetchErr := errors.New("partial fetch failure")
 	storeStub := &runnerStore{
 		collectionClaim: &store.JobClaim{
 			CollectionJob: store.CollectionJob{
@@ -393,15 +404,15 @@ func TestRunner_RunOnce_boundsEventsOnFetchError(t *testing.T) {
 	connector := &pageConnector{
 		source: "test", bucket: "test:shared",
 		fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
-			return event.Page{Events: events, Done: true}, event.FetchReport{}, errors.New("partial fetch failure")
+			return event.Page{Events: events, Done: true}, event.FetchReport{}, fetchErr
 		},
 	}
 	runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
 		return nil, nil
 	}))
 	worked, err := runner.RunOnce(t.Context())
-	if !worked || !errors.Is(err, ErrInvalidConnectorPage) {
-		t.Fatalf("RunOnce(oversized failed page) = %t, %v; want true, invalid page", worked, err)
+	if !worked || !errors.Is(err, ErrInvalidConnectorPage) || !errors.Is(err, fetchErr) {
+		t.Fatalf("RunOnce(oversized failed page) = %t, %v; want true, invalid page and fetch error", worked, err)
 	}
 	if len(storeStub.pages) != 1 {
 		t.Fatalf("persisted pages = %d, want 1", len(storeStub.pages))
@@ -617,6 +628,162 @@ func TestRunner_Run_resumesWorkAfterDatabaseOutage(t *testing.T) {
 	}
 	if storeStub.completed != 1 {
 		t.Errorf("completed normalizations = %d, want 1 after recovery", storeStub.completed)
+	}
+}
+
+func TestRunner_Run_preservesRunOnceErrorOnCancellation(t *testing.T) {
+	claimErr := errors.New("claim sentinel")
+	storeStub := &runnerStore{claimErr: claimErr}
+	runner := newTestRunner(t, storeStub, nil, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := runner.Run(ctx)
+	if !errors.Is(err, claimErr) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Run(canceled after RunOnce error) error = %v, want claim and cancellation errors", err)
+	}
+}
+
+func TestRunner_RunOnce_preservesCanceledFetchCleanupErrors(t *testing.T) {
+	fetchErr := errors.New("fetch sentinel")
+	persistErr := errors.New("persist sentinel")
+	quotaErr := errors.New("quota sentinel")
+	releaseErr := errors.New("release sentinel")
+	ctx, cancel := context.WithCancel(t.Context())
+	storeStub := &runnerStore{
+		collectionClaim: &store.JobClaim{
+			CollectionJob: store.CollectionJob{
+				ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: uuid.New(),
+				SourceKey: "test", Window: event.Window{To: time.Now().UTC()},
+			},
+			Token: uuid.New(), SyncRunID: uuid.New(),
+		},
+		persistErrors:   []error{persistErr},
+		quota:           store.QuotaReservation{Granted: true, ID: uuid.New()},
+		releaseQuotaErr: quotaErr,
+		releaseErr:      releaseErr,
+	}
+	connector := &pageConnector{
+		source: "test", bucket: "test:shared",
+		fetch: func(_ context.Context, _ event.PageRequest) (event.Page, event.FetchReport, error) {
+			cancel()
+			return event.Page{}, event.FetchReport{}, fetchErr
+		},
+	}
+	runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}))
+
+	worked, err := runner.RunOnce(ctx)
+	if !worked {
+		t.Fatalf("RunOnce(canceled fetch) worked = %t, want true", worked)
+	}
+	for _, want := range []error{fetchErr, persistErr, quotaErr, releaseErr, context.Canceled} {
+		if !errors.Is(err, want) {
+			t.Errorf("RunOnce(canceled fetch) error = %v, want chain containing %v", err, want)
+		}
+	}
+	if !storeStub.released || storeStub.releasedQuota != 1 {
+		t.Errorf("canceled cleanup = released %t, quota releases %d; want true and 1", storeStub.released, storeStub.releasedQuota)
+	}
+}
+
+func TestRunner_RunOnce_preservesFetchErrorWhenRetryFails(t *testing.T) {
+	fetchErr := errors.New("private upstream detail")
+	retryErr := errors.New("retry sentinel")
+	storeStub := &runnerStore{
+		collectionClaim: &store.JobClaim{
+			CollectionJob: store.CollectionJob{
+				ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: uuid.New(),
+				SourceKey: "test", Window: event.Window{To: time.Now().UTC()},
+			},
+			Token: uuid.New(), SyncRunID: uuid.New(),
+		},
+		retryErr: retryErr,
+	}
+	connector := &pageConnector{
+		source: "test",
+		fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
+			return event.Page{}, event.FetchReport{}, fetchErr
+		},
+	}
+	runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}))
+
+	worked, err := runner.RunOnce(t.Context())
+	if !worked || !errors.Is(err, fetchErr) || !errors.Is(err, retryErr) {
+		t.Fatalf("RunOnce(retry failure) = %t, %v; want true and fetch plus retry errors", worked, err)
+	}
+	if got := storeStub.retryCause.Error(); got != "upstream or normalization operation failed" {
+		t.Errorf("retry cause = %q, want sanitized fetch failure", got)
+	}
+	if !errors.Is(storeStub.retryCause, fetchErr) {
+		t.Errorf("retry cause = %v, want original fetch error in its chain", storeStub.retryCause)
+	}
+	if strings.Contains(err.Error(), fetchErr.Error()) {
+		t.Errorf("RunOnce(retry failure) error = %q, want upstream details sanitized", err)
+	}
+}
+
+func TestRunner_fetchPage_preservesHeartbeatAndFetchErrors(t *testing.T) {
+	heartbeatErr := errors.New("heartbeat sentinel")
+	fetchErr := errors.New("fetch sentinel")
+	storeStub := &runnerStore{collectionRenewErr: heartbeatErr}
+	connector := &pageConnector{
+		source: "test",
+		fetch: func(ctx context.Context, _ event.PageRequest) (event.Page, event.FetchReport, error) {
+			<-ctx.Done()
+			return event.Page{}, event.FetchReport{}, fetchErr
+		},
+	}
+	runner, err := NewRunner(storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}), slog.New(slog.NewTextHandler(io.Discard, nil)), RunnerOptions{
+		Owner: "test-worker", LeaseDuration: 3 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	request := event.PageRequest{
+		PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: "test", PageSize: defaultPageSize,
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, _, err = runner.fetchPage(ctx, connector, request, store.JobClaim{})
+	if !errors.Is(err, heartbeatErr) || !errors.Is(err, fetchErr) {
+		t.Errorf("fetchPage(heartbeat and fetch failure) error = %v, want both sentinels", err)
+	}
+}
+
+func TestRunner_RunOnce_preservesHeartbeatAndNormalizationErrors(t *testing.T) {
+	heartbeatErr := errors.New("heartbeat sentinel")
+	normalizeErr := errors.New("normalize sentinel")
+	renewed := make(chan struct{})
+	storeStub := &runnerStore{
+		normalization: &store.NormalizationClaim{
+			RawEventID: uuid.New(), NormalizerVersion: 1,
+			Event: event.RawEvent{Source: "test", Kind: "change", ExternalID: "stored"},
+		},
+		normalizationRenewErr: heartbeatErr,
+		normalizationRenewed:  renewed,
+	}
+	runner, err := NewRunner(storeStub, nil, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		<-renewed
+		return nil, normalizeErr
+	}), slog.New(slog.NewTextHandler(io.Discard, nil)), RunnerOptions{
+		Owner: "test-worker", LeaseDuration: 3 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	worked, err := runner.RunOnce(t.Context())
+	if !worked || !errors.Is(err, heartbeatErr) || !errors.Is(err, normalizeErr) {
+		t.Errorf("RunOnce(heartbeat and normalization failure) = %t, %v; want both sentinels", worked, err)
 	}
 }
 
