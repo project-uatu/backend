@@ -89,9 +89,8 @@ reported as `0`.
 
 A queued job without `next_attempt_at` is due and waiting for a collector.
 `next_attempt_at` comes from the times the collector already uses to claim
-jobs, so it is correct for every job. `waiting_for` can be missing next to it
-when the reason is not known, for example for a job released by a collector
-from an earlier release.
+jobs. An omitted `waiting_for` is inconclusive: older collectors can leave a
+queued job with a future `next_attempt_at` but no reason.
 
 `last_error`, cursors, lease details and repository names are never returned.
 A failed job therefore shows that it failed and when, not why.
@@ -118,9 +117,9 @@ job in the transaction that saves the page.
 Add `jobs.wait_reason` and `jobs.wait_until`. When the collector returns a job
 to the queue it stores the reason and the time the job can run again:
 
-- `rate_limit` when it defers a job because a quota is empty, and when a failed
-  fetch is held back until the forge's rate limit resets or its requested pause
-  ends. This takes precedence over `retry`.
+- `rate_limit` when it defers a job because a quota is empty. It is also stored
+  on the retry path when a failed fetch is held back until the forge's rate
+  limit resets or its requested pause ends. This takes precedence over `retry`.
 - `retry` for every other failed fetch.
 
 The API reports the reason only while `wait_until` equals the job's current
