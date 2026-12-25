@@ -95,6 +95,7 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 	}
 	report := event.FetchReport{
 		RateLimitBucket: quotaBucket, CoverageScope: commit.CoverageScope("gitlab", c.maxRepos, c.maxPages),
+		TraversedRepositories: append([]string{}, repositories...),
 	}
 	if (request.Cursor == "" || repositorySetChanged) && capped {
 		gap, err := commit.CoverageGap(request, floorDate,
@@ -105,6 +106,8 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 		report.Gaps = append(report.Gaps, gap)
 	}
 	if !hasAssignedEmail(request) {
+		// No repository was traversed, so this must not advance coverage.
+		report.TraversedRepositories = []string{}
 		gap, err := commit.CoverageGap(request, floorDate,
 			"GitLab commit attribution requires an assigned email identity", true)
 		if err != nil {

@@ -91,6 +91,16 @@ func TestCommitConnector_pagesAndMatchesAssignedEmail(t *testing.T) {
 	if commitRequests != 2 || report.RateLimitBucket != quotaBucket {
 		t.Errorf("commit requests = %d, bucket = %q", commitRequests, report.RateLimitBucket)
 	}
+	if len(report.TraversedRepositories) != 1 || report.TraversedRepositories[0] != "team/app" {
+		t.Errorf("traversed repositories = %v, want team/app", report.TraversedRepositories)
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	if strings.Contains(string(encoded), "team/app") || strings.Contains(string(encoded), "traversed") {
+		t.Errorf("serialized report contains repository selection: %s", encoded)
+	}
 }
 
 func TestCommitConnector_requiresAssignedEmail(t *testing.T) {
@@ -108,6 +118,9 @@ func TestCommitConnector_requiresAssignedEmail(t *testing.T) {
 	}
 	if !page.Done || len(report.Gaps) != 1 {
 		t.Errorf("page = %+v, gaps = %+v; want done with one attribution gap", page, report.Gaps)
+	}
+	if report.TraversedRepositories == nil || len(report.TraversedRepositories) != 0 {
+		t.Errorf("traversed repositories = %v, want an explicit empty set", report.TraversedRepositories)
 	}
 }
 

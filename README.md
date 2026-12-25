@@ -64,9 +64,11 @@ separately on fetched commits; GitHub's author filter cannot discover commits
 where the tracked person appears only as a co-author. Commit messages, names and
 emails are not stored. Coverage gaps record repositories or ranges omitted by
 those limits. Repeating the command reuses the person record and schedules
-incremental scans with a seven-day overlap after a successful backfill. A commit
-scan that finds a repository not yet covered by a completed commit scan
-backfills from the account's start instead. Commit normalization jobs use
+incremental scans with a seven-day overlap after a backfill reaches its terminal
+page, including when permanent boundary gaps remain. A commit scan backfills
+from the account's start when a repository in the current selection has not been
+covered; repositories beyond the cap stay visible gaps without forcing repeated
+backfills. Commit normalization jobs use
 version 2, so workers that predate commit handlers never claim them. Deterministic
 normalization failures, such as missing handlers or invalid payload schemas, are
 marked failed immediately; transient database, lease and upstream failures retain

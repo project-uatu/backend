@@ -86,6 +86,7 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 	}
 	report := event.FetchReport{
 		RateLimitBucket: commitBucket, CoverageScope: commit.CoverageScope("github", c.maxRepos, c.maxPages),
+		TraversedRepositories: append([]string{}, repositories...),
 	}
 	if (request.Cursor == "" || repositorySetChanged) && capped {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),

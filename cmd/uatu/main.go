@@ -273,5 +273,6 @@ func storeOptions(cfg config.Config) store.Options {
 		MinConns:       cfg.DatabaseMinConns,
 		MaxConns:       cfg.DatabaseMaxConns,
 		ConnectTimeout: cfg.DatabaseConnectTimeout,
+		CommitMaxRepos: cfg.CommitMaxRepos,
 	}
 }

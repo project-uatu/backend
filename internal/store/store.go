@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	commitpkg "github.com/project-uatu/backend/internal/commit"
 )
 
 // SourceGitHubHistory identifies person-centric GitHub activity collection.
@@ -28,11 +29,15 @@ type Options struct {
 	MinConns       int32
 	MaxConns       int32
 	ConnectTimeout time.Duration
+	// CommitMaxRepos is the repository selection limit used when scheduling
+	// commit scans. Zero uses the connector default.
+	CommitMaxRepos int
 }
 
 // Store persists source data and person-centric contribution history.
 type Store struct {
-	db *pgxpool.Pool
+	db             *pgxpool.Pool
+	commitMaxRepos int
 }
 
 // ErrSchemaIncompatible reports that the database schema lacks migrations the
@@ -44,6 +49,12 @@ var ErrSchemaIncompatible = errors.New("database schema is not compatible with t
 // A schema that is newer than this release is accepted so that old replicas
 // keep serving during a rolling upgrade.
 func Open(ctx context.Context, options Options) (*Store, error) {
+	if options.CommitMaxRepos == 0 {
+		options.CommitMaxRepos = commitpkg.DefaultMaxRepositories
+	}
+	if options.CommitMaxRepos < 1 {
+		return nil, errors.New("commit repository limit must be positive")
+	}
 	pool, err := openPool(ctx, options)
 	if err != nil {
 		return nil, err
@@ -52,7 +63,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{db: pool}, nil
+	return &Store{db: pool, commitMaxRepos: options.CommitMaxRepos}, nil
 }
 
 // Migrate applies pending schema migrations under a database-wide lock, so
