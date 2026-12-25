@@ -266,18 +266,28 @@ func TestStore_collectionJobsCoalesceAndHonorIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueCollectionJob(first): %v", err)
 	}
-	input.Window.From = time.Date(2023, 12, 1, 0, 0, 0, 0, time.UTC)
-	input.Window.To = time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	input.DueAt = first.DueAt.Add(time.Hour)
+	input.MaxAttempts = first.MaxAttempts + 1
 	second, err := s.EnqueueCollectionJob(ctx, input)
 	if err != nil {
-		t.Fatalf("EnqueueCollectionJob(duplicate): %v", err)
+		t.Fatalf("EnqueueCollectionJob(exact retry with operational defaults changed): %v", err)
 	}
 	if second.ID != first.ID {
-		t.Errorf("coalesced job ID = %s, want %s", second.ID, first.ID)
+		t.Errorf("idempotent job ID = %s, want %s", second.ID, first.ID)
 	}
 	if !second.Window.From.Equal(first.Window.From) || !second.Window.To.Equal(first.Window.To) {
 		t.Errorf("idempotent job window = %+v, want original window %+v", second.Window, first.Window)
 	}
+	if !second.DueAt.Equal(first.DueAt) || second.MaxAttempts != first.MaxAttempts {
+		t.Errorf("idempotent operational defaults = due %s, attempts %d; want original %s, %d",
+			second.DueAt, second.MaxAttempts, first.DueAt, first.MaxAttempts)
+	}
+	input.Window.From = time.Date(2023, 12, 1, 0, 0, 0, 0, time.UTC)
+	input.Window.To = time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := s.EnqueueCollectionJob(ctx, input); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Errorf("EnqueueCollectionJob(changed window with existing key) error = %v, want ErrIdempotencyConflict", err)
+	}
+	input.Window = first.Window
 	if count := countRows(t, s, "SELECT count(*) FROM jobs WHERE person_id = $1", person.ID); count != 1 {
 		t.Errorf("pending jobs = %d, want 1", count)
 	}

@@ -56,6 +56,13 @@ type CollectionJobInput struct {
 	IdempotencyKey  string
 }
 
+type idempotencyMatchMode uint8
+
+const (
+	idempotencyMatchExplicit idempotencyMatchMode = iota
+	idempotencyMatchHistoryScope
+)
+
 // JobClaim owns a collection job and the sync run for this attempt.
 type JobClaim struct {
 	CollectionJob
@@ -88,24 +95,38 @@ type QuotaReservation struct {
 }
 
 // EnqueueCollectionJob creates or coalesces pending work for a source.
-func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInput) (job CollectionJob, enqueueErr error) {
+func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInput) (CollectionJob, error) {
+	return s.enqueueCollectionJob(ctx, input, idempotencyMatchExplicit)
+}
+
+func (s *Store) enqueueCollectionJob(ctx context.Context, input CollectionJobInput, matchMode idempotencyMatchMode) (job CollectionJob, enqueueErr error) {
+	windowToSupplied := !input.Window.To.IsZero()
 	if input.PersonID == uuid.Nil || input.ForgeInstanceID == uuid.Nil || input.SourceKey == "" {
 		return CollectionJob{}, errors.New("collection job requires person, forge instance and source")
 	}
 	if input.ScanMode == "" {
 		input.ScanMode = "backfill"
 	}
+	// History keyed retries resolve their association before validating newly
+	// derived request parameters, which may have changed since the original request.
+	var scanModeErr error
 	if input.ScanMode != "backfill" && input.ScanMode != "incremental" {
-		return CollectionJob{}, fmt.Errorf("invalid collection scan mode %q", input.ScanMode)
+		scanModeErr = fmt.Errorf("invalid collection scan mode %q", input.ScanMode)
+	}
+	if scanModeErr != nil && (input.IdempotencyKey == "" || matchMode == idempotencyMatchExplicit) {
+		return CollectionJob{}, scanModeErr
 	}
 	if input.Window.To.IsZero() {
 		input.Window.To = time.Now().UTC()
 	}
+	var windowErr error
 	if !input.Window.From.IsZero() && !input.Window.From.Before(input.Window.To) {
-		return CollectionJob{}, errors.New("collection window start must be before its end")
+		windowErr = errors.New("collection window start must be before its end")
+	} else if input.ScanMode == "incremental" && input.Window.From.IsZero() {
+		windowErr = errors.New("incremental collection requires a window start")
 	}
-	if input.ScanMode == "incremental" && input.Window.From.IsZero() {
-		return CollectionJob{}, errors.New("incremental collection requires a window start")
+	if windowErr != nil && (input.IdempotencyKey == "" || matchMode == idempotencyMatchExplicit) {
+		return CollectionJob{}, windowErr
 	}
 	if input.MaxAttempts == 0 {
 		input.MaxAttempts = 10
@@ -119,6 +140,33 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 		return CollectionJob{}, fmt.Errorf("begin collection enqueue: %w", err)
 	}
 	defer rollbackTx(ctx, tx, "collection enqueue", &enqueueErr)
+	if input.IdempotencyKey != "" {
+		lockKey := fmt.Sprintf("%s:%s:%d:%s:%d:%s",
+			input.PersonID, input.ForgeInstanceID, len(input.SourceKey), input.SourceKey,
+			len(input.IdempotencyKey), input.IdempotencyKey)
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lockKey); err != nil {
+			return CollectionJob{}, fmt.Errorf("lock collection idempotency key: %w", err)
+		}
+		existing, found, err := collectionJobForIdempotencyKey(ctx, tx, input)
+		if err != nil {
+			return CollectionJob{}, err
+		}
+		if found {
+			if !collectionJobMatchesIdempotency(input, existing, matchMode, windowToSupplied) {
+				return CollectionJob{}, fmt.Errorf("%w: requested scan mode, onboarding login or window differs", ErrIdempotencyConflict)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return CollectionJob{}, fmt.Errorf("commit idempotent collection enqueue: %w", err)
+			}
+			return existing, nil
+		}
+	}
+	if scanModeErr != nil {
+		return CollectionJob{}, scanModeErr
+	}
+	if windowErr != nil {
+		return CollectionJob{}, windowErr
+	}
 	if isAccountSource(input.SourceKey) {
 		var accountExists bool
 		if err := tx.QueryRow(ctx, `
@@ -146,24 +194,6 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 			if err != nil {
 				return CollectionJob{}, fmt.Errorf("validate onboarding target: %w", err)
 			}
-		}
-	}
-	if input.IdempotencyKey != "" {
-		lockKey := fmt.Sprintf("%s:%s:%d:%s:%d:%s",
-			input.PersonID, input.ForgeInstanceID, len(input.SourceKey), input.SourceKey,
-			len(input.IdempotencyKey), input.IdempotencyKey)
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lockKey); err != nil {
-			return CollectionJob{}, fmt.Errorf("lock collection idempotency key: %w", err)
-		}
-		existing, found, err := collectionJobForIdempotencyKey(ctx, tx, input)
-		if err != nil {
-			return CollectionJob{}, err
-		}
-		if found {
-			if err := tx.Commit(ctx); err != nil {
-				return CollectionJob{}, fmt.Errorf("commit idempotent collection enqueue: %w", err)
-			}
-			return existing, nil
 		}
 	}
 	job = CollectionJob{
@@ -221,7 +251,7 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 			return CollectionJob{}, fmt.Errorf("load collection idempotency association: %w", err)
 		}
 		if associatedJobID != job.ID {
-			return CollectionJob{}, fmt.Errorf("%w: idempotency key is associated with another job", ErrCollectionJobActive)
+			return CollectionJob{}, fmt.Errorf("%w: idempotency key is associated with another job", ErrIdempotencyConflict)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -255,14 +285,14 @@ func (s *Store) EnqueueHistoryWithKey(ctx context.Context, personID, forgeInstan
 	if err != nil {
 		return CollectionJob{}, err
 	}
-	job, err := s.EnqueueCollectionJob(ctx, input)
+	job, err := s.enqueueCollectionJob(ctx, input, idempotencyMatchHistoryScope)
 	if err == nil {
 		return job, nil
 	}
 	if !errors.Is(err, ErrCollectionJobActive) {
 		return CollectionJob{}, err
 	}
-	return s.bindIdempotencyKeyToActiveJob(ctx, personID, forgeInstanceID, input.SourceKey, idempotencyKey)
+	return s.bindIdempotencyKeyToActiveJob(ctx, input)
 }
 
 func (s *Store) historyInput(ctx context.Context, personID, forgeInstanceID uuid.UUID, idempotencyKey string) (CollectionJobInput, error) {
@@ -324,7 +354,8 @@ func (s *Store) historyInput(ctx context.Context, personID, forgeInstanceID uuid
 	return input, nil
 }
 
-func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, personID, forgeInstanceID uuid.UUID, sourceKey, key string) (job CollectionJob, bindErr error) {
+func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, input CollectionJobInput) (job CollectionJob, bindErr error) {
+	personID, forgeInstanceID, sourceKey, key := input.PersonID, input.ForgeInstanceID, input.SourceKey, input.IdempotencyKey
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return CollectionJob{}, fmt.Errorf("begin active job idempotency binding: %w", err)
@@ -346,6 +377,9 @@ func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, personID, for
 		if err != nil {
 			return CollectionJob{}, err
 		}
+		if !collectionJobMatchesStableRequest(input, job) {
+			return CollectionJob{}, fmt.Errorf("%w: idempotency key is associated with different work", ErrIdempotencyConflict)
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return CollectionJob{}, fmt.Errorf("commit existing job idempotency binding: %w", err)
 		}
@@ -357,6 +391,9 @@ func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, personID, for
 	job, err = activeCollectionJob(ctx, tx, personID, forgeInstanceID, sourceKey)
 	if err != nil {
 		return CollectionJob{}, err
+	}
+	if !collectionJobMatchesStableRequest(input, job) {
+		return CollectionJob{}, fmt.Errorf("%w: requested scan window or mode differs from active work", ErrCollectionJobActive)
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO job_idempotency_keys
@@ -421,6 +458,42 @@ func collectionJobByID(ctx context.Context, tx pgx.Tx, jobID uuid.UUID) (Collect
 	}
 	job.Window.To, job.DueAt = job.Window.To.UTC(), job.DueAt.UTC()
 	return job, nil
+}
+
+func collectionJobMatchesIdempotency(input CollectionJobInput, job CollectionJob, matchMode idempotencyMatchMode, windowToSupplied bool) bool {
+	if !collectionJobScopeMatches(input, job) {
+		return false
+	}
+	// History parameters are derived again from the current checkpoint, so an
+	// existing key is matched by its durable scope alone.
+	if matchMode == idempotencyMatchHistoryScope {
+		return true
+	}
+	if !collectionJobMatchesStableRequest(input, job) {
+		return false
+	}
+	return !windowToSupplied || equalWindowTime(input.Window.To, job.Window.To)
+}
+
+// Stable request scope excludes Window.To, which history callers derive at enqueue time.
+func collectionJobMatchesStableRequest(input CollectionJobInput, job CollectionJob) bool {
+	return collectionJobScopeMatches(input, job) &&
+		input.ScanMode == job.ScanMode &&
+		input.OnboardingLogin == job.OnboardingLogin &&
+		equalWindowTime(input.Window.From, job.Window.From)
+}
+
+func collectionJobScopeMatches(input CollectionJobInput, job CollectionJob) bool {
+	return input.PersonID == job.PersonID &&
+		input.ForgeInstanceID == job.ForgeInstanceID &&
+		input.SourceKey == job.SourceKey
+}
+
+func equalWindowTime(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return a.IsZero() == b.IsZero()
+	}
+	return a.UTC().Truncate(time.Microsecond).Equal(b.UTC().Truncate(time.Microsecond))
 }
 
 func collectionJobForIdempotencyKey(ctx context.Context, tx pgx.Tx, input CollectionJobInput) (CollectionJob, bool, error) {

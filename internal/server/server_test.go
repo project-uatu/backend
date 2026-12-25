@@ -429,6 +429,41 @@ func TestHandler_syncPersonMapsUnavailableOnboardingTargetToConflict(t *testing.
 	}
 }
 
+func TestHandler_syncPersonMapsEnqueueConflicts(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{name: "idempotency mismatch", err: store.ErrIdempotencyConflict, message: "idempotency key is already assigned to another job"},
+		{name: "active work", err: store.ErrCollectionJobActive, message: "collection work is already active"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/persons/"+uuid.NewString()+"/sync", nil)
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			req.Header.Set("Idempotency-Key", "sync-request-conflict")
+			s := &testStore{enqueueErr: tt.err}
+			res := httptest.NewRecorder()
+			NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
+			if res.Code != http.StatusConflict {
+				t.Fatalf("POST /sync status = %d, want %d: %s", res.Code, http.StatusConflict, res.Body.String())
+			}
+			var response struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode POST /sync error response: %v", err)
+			}
+			if response.Error.Message != tt.message {
+				t.Errorf("POST /sync error message = %q, want %q", response.Error.Message, tt.message)
+			}
+		})
+	}
+}
+
 func TestDecodePageCursor_bindsAndAuthenticates(t *testing.T) {
 	cursor := pageCursor{Kind: "persons", Filter: "octo", ID: uuid.New()}
 	token, err := encodePageCursor(testAPIKey, cursor)
