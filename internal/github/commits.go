@@ -148,7 +148,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
 		gap, gapErr := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			fmt.Sprintf("repository is unavailable or has no default branch: %s", repository), true)
+			"repository is unavailable or has no default branch", true)
 		if gapErr != nil {
 			return event.Page{}, report, gapErr
 		}
@@ -223,7 +223,7 @@ func (c *CommitConnector) verifyRepository(
 	if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound ||
 		statusErr.StatusCode == http.StatusConflict || statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
 		gap, gapErr := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			fmt.Sprintf("repository is unavailable: %s", repository), true)
+			"repository is unavailable", true)
 		if gapErr != nil {
 			return false, "", gapErr
 		}
@@ -248,7 +248,7 @@ func (c *CommitConnector) verifyRepository(
 	if metadata.ID <= 0 || metadata.Private || metadata.Fork ||
 		metadata.Visibility != "public" || metadata.FullName != repository {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			fmt.Sprintf("repository is private, a fork, or otherwise unavailable for commit scanning: %s", repository), true)
+			"repository is private, a fork, or otherwise unavailable for commit scanning", true)
 		if err != nil {
 			return false, "", err
 		}

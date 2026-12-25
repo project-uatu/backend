@@ -754,6 +754,7 @@ components:
           type: string
         gap_reason:
           type: string
+          description: Why the range is not covered. Never names a repository.
         scope:
           type: string
         recorded_at:

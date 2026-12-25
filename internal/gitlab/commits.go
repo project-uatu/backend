@@ -143,7 +143,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, repository, &report); err != nil {
+		if err := appendProjectGap(request, &report); err != nil {
 			return event.Page{}, report, err
 		}
 		advanceCommitRepository(&cursor)
@@ -210,7 +210,7 @@ func (c *CommitConnector) verifyProject(
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, repository, report); err != nil {
+		if err := appendProjectGap(request, report); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -232,7 +232,7 @@ func (c *CommitConnector) verifyProject(
 	}
 	if project.ID <= 0 || project.Path != repository || project.Visibility != "public" ||
 		project.ForkedFrom != nil {
-		if err := appendProjectGap(request, repository, report); err != nil {
+		if err := appendProjectGap(request, report); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -282,9 +282,9 @@ func hasAssignedEmail(request event.PageRequest) bool {
 	return false
 }
 
-func appendProjectGap(request event.PageRequest, repository string, report *event.FetchReport) error {
+func appendProjectGap(request event.PageRequest, report *event.FetchReport) error {
 	gap, err := commit.CoverageGap(request, floorDate,
-		fmt.Sprintf("repository is unavailable, not public, or a fork: %s", repository), true)
+		"repository is unavailable, not public, or a fork", true)
 	if err != nil {
 		return err
 	}
