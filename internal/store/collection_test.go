@@ -123,7 +123,7 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 		t.Errorf("persisted contribution counts = %+v, want separate daily aggregate", counts)
 	}
 
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"), time.Now().Add(-time.Second), true); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"), time.Now().Add(-time.Second), RetryOptions{ServerFailure: true}); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	if _, err := s.EnqueueCollectionJob(ctx, CollectionJobInput{
@@ -163,7 +163,7 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 			t.Errorf("cursor failures after the cursor advanced = %d, want 0", claim.CursorFailures)
 		}
 		if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"),
-			time.Now().Add(-time.Second), step.serverFailure); err != nil {
+			time.Now().Add(-time.Second), RetryOptions{ServerFailure: step.serverFailure}); err != nil {
 			t.Fatalf("RetryCollectionJob(server failure %t): %v", step.serverFailure, err)
 		}
 		claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
@@ -240,7 +240,7 @@ func TestStore_scanGapsSurviveRetriesAndPreventCompletion(t *testing.T) {
 		event.FetchReport{Gaps: []event.Gap{gap}}, true, 1, uuid.Nil); err != nil {
 		t.Fatalf("PersistCollectionPage(first): %v", err)
 	}
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), false); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), RetryOptions{}); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
@@ -567,7 +567,7 @@ func TestStore_releaseCollectionJobAtAttemptCap(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("ClaimCollectionJob(first) = found %t, err %v; want true, nil", found, err)
 	}
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), false); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), RetryOptions{}); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)

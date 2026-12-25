@@ -34,6 +34,8 @@ type testStore struct {
 	createdPerson  store.Person
 	createdJob     store.CollectionJob
 	apiJob         store.APIJob
+	jobPage        store.APIJobPage
+	jobFilters     []store.APIJobFilter
 	createCalls    int
 	jobCalls       int
 	updateCalls    int
@@ -137,6 +139,11 @@ func (s *testStore) CreateOnboardedPerson(_ context.Context, forge store.ForgeIn
 		s.createdJob = job
 	}
 	return person, job, nil
+}
+
+func (s *testStore) ListAPIJobs(_ context.Context, filter store.APIJobFilter) (store.APIJobPage, error) {
+	s.jobFilters = append(s.jobFilters, filter)
+	return s.jobPage, s.jobErr
 }
 
 func (s *testStore) APIJobByID(_ context.Context, jobID uuid.UUID) (store.APIJob, error) {

@@ -60,6 +60,8 @@ type pageMetadata struct {
 	NextCursor string `json:"next_cursor,omitempty"`
 	HasMore    bool   `json:"has_more"`
 	Total      *int64 `json:"total,omitempty"`
+	// Totals counts the listed jobs per status for the whole job list.
+	Totals map[string]int64 `json:"totals,omitempty"`
 }
 
 // NewHandler returns the HTTP handler for health and authenticated API routes.
@@ -79,6 +81,7 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		"/v1/persons/{id}/counts",
 		"/v1/projects",
 		"/v1/projects/contributors",
+		"/v1/jobs",
 		"/v1/jobs/{id}",
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +108,7 @@ func apiRouteAllow(pattern string) string {
 		"/v1/persons/{id}/projects",
 		"/v1/persons/{id}/coverage",
 		"/v1/persons/{id}/counts",
+		"/v1/jobs",
 		"/v1/jobs/{id}":
 		return "GET"
 	default:

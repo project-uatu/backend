@@ -236,3 +236,39 @@ func TestCursor_NarrowUsesFloorForWindowWithoutStart(t *testing.T) {
 		t.Errorf("ranges = %+v, want halves of %v to %v", cursor.Ranges, floor, to)
 	}
 }
+
+func TestScanProgress(t *testing.T) {
+	repositories := []string{"org/c", "org/a", "org/b"}
+	at := func(repository int) event.Page {
+		cursor, err := Cursor{Repository: repository, Page: 1}.Encode()
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		return event.Page{NextCursor: cursor}
+	}
+	tests := []struct {
+		name          string
+		page          event.Page
+		repositories  []string
+		maxRepos      int
+		wantCompleted int
+		wantTotal     int
+		wantCounted   bool
+	}{
+		{name: "second repository", page: at(1), repositories: repositories, maxRepos: 50, wantCompleted: 1, wantTotal: 3, wantCounted: true},
+		{name: "finished", page: event.Page{Done: true}, repositories: repositories, maxRepos: 50, wantCompleted: 3, wantTotal: 3, wantCounted: true},
+		{name: "total is the capped selection", page: at(1), repositories: repositories, maxRepos: 2, wantCompleted: 1, wantTotal: 2, wantCounted: true},
+		{name: "never more than the total", page: at(9), repositories: repositories, maxRepos: 50, wantCompleted: 3, wantTotal: 3, wantCounted: true},
+		{name: "no repositories reports a stage only", page: event.Page{Done: true}, maxRepos: 50},
+		{name: "unreadable cursor reports a stage only", page: event.Page{NextCursor: "{"}, repositories: repositories, maxRepos: 50},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ScanProgress(tt.page, tt.repositories, tt.maxRepos)
+			want := event.Progress{Stage: event.StageCommits, Completed: tt.wantCompleted, Total: tt.wantTotal, Counted: tt.wantCounted}
+			if got == nil || *got != want {
+				t.Errorf("ScanProgress = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

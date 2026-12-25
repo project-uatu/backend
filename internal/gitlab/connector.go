@@ -137,6 +137,14 @@ func decodeState(request event.PageRequest) (scanState, error) {
 
 // FetchPage performs one bounded upstream request.
 func (c *Connector) FetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
+	page, report, err := c.fetchPage(ctx, request)
+	if err == nil {
+		report.Progress = historyProgress(request, page)
+	}
+	return page, report, err
+}
+
+func (c *Connector) fetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
 	state, err := decodeState(request)
 	if err != nil {
 		return event.Page{}, event.FetchReport{}, err
@@ -594,4 +602,24 @@ func mergeReport(dst *event.FetchReport, src event.FetchReport) {
 	if src.RateLimitResetAt != nil {
 		dst.RateLimitResetAt = src.RateLimitResetAt
 	}
+}
+
+// historyProgress names the stage a history scan is in after a page. History
+// scans discover work as they go, so they report no counts.
+func historyProgress(request event.PageRequest, page event.Page) *event.Progress {
+	// The cursor after the last page no longer names the stage that finished.
+	cursor := page.NextCursor
+	if page.Done || cursor == "" {
+		cursor = request.Cursor
+	}
+	var state struct {
+		Tasks []struct {
+			Kind string `json:"kind"`
+		} `json:"tasks"`
+	}
+	_ = json.Unmarshal([]byte(cursor), &state)
+	if len(state.Tasks) > 0 && state.Tasks[0].Kind == "releases" {
+		return &event.Progress{Stage: event.StageReleases}
+	}
+	return &event.Progress{Stage: event.StageContributions}
 }

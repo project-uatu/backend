@@ -28,7 +28,7 @@ type runnerStore struct {
 	retryCause              error
 	retryAt                 time.Time
 	retryErr                error
-	retryServerFailure      bool
+	retryOptions            store.RetryOptions
 	deferredAt              time.Time
 	failedReason            string
 	failCalls               int
@@ -100,8 +100,8 @@ func (s *runnerStore) PersistCollectionPage(_ context.Context, claim store.JobCl
 	return successful && page.Done, nil
 }
 
-func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time, serverFailure bool) error {
-	s.retryCause, s.retryAt, s.retryServerFailure = cause, retryAt, serverFailure
+func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time, options store.RetryOptions) error {
+	s.retryCause, s.retryAt, s.retryOptions = cause, retryAt, options
 	return s.retryErr
 }
 
@@ -372,12 +372,57 @@ func TestRunner_RunOnce_reportsOnlyServerFailuresAsCursorFailures(t *testing.T) 
 		if _, err := runner.RunOnce(t.Context()); err != nil {
 			t.Fatalf("RunOnce() error = %v", err)
 		}
-		if storeStub.retryCause == nil || storeStub.retryServerFailure != serverFailure {
+		if storeStub.retryCause == nil || storeStub.retryOptions.ServerFailure != serverFailure {
 			t.Errorf("retry cause = %v, server failure = %t; want a retry with server failure %t",
-				storeStub.retryCause, storeStub.retryServerFailure, serverFailure)
+				storeStub.retryCause, storeStub.retryOptions.ServerFailure, serverFailure)
 		}
 	}
 }
+
+func TestRunner_RunOnce_marksRetriesThatWaitForARateLimit(t *testing.T) {
+	reset := time.Now().UTC().Add(6 * time.Hour)
+	zero := 0
+	tests := []struct {
+		name   string
+		report event.FetchReport
+		want   bool
+	}{
+		{name: "rate limit reset later than the backoff", report: event.FetchReport{RateLimitRemaining: &zero, RateLimitResetAt: &reset}, want: true},
+		{name: "ordinary failure", report: event.FetchReport{}},
+		{name: "quota left", report: event.FetchReport{RateLimitRemaining: intPointer(5), RateLimitResetAt: &reset}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storeStub := &runnerStore{collectionClaim: &store.JobClaim{
+				CollectionJob: store.CollectionJob{
+					ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: uuid.New(), SourceKey: "test",
+					ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
+				},
+				Token: uuid.New(), SyncRunID: uuid.New(),
+			}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
+			connector := &pageConnector{
+				source: "test", bucket: "test:shared",
+				fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
+					return event.Page{}, tt.report, errors.New("upstream failed")
+				},
+			}
+			runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+				return nil, nil
+			}))
+			if _, err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("RunOnce() error = %v", err)
+			}
+			if storeStub.retryCause == nil || storeStub.retryOptions.RateLimited != tt.want {
+				t.Errorf("retry options = %+v, want rate limited %t", storeStub.retryOptions, tt.want)
+			}
+			if tt.want && !storeStub.retryAt.Equal(reset) {
+				t.Errorf("retry at = %v, want the rate limit reset %v", storeStub.retryAt, reset)
+			}
+		})
+	}
+}
+
+func intPointer(value int) *int { return &value }
 
 func TestRunner_RunOnce_persistsPartialReportAndRetriesWithoutAdvancingCursor(t *testing.T) {
 	instanceID := uuid.New()

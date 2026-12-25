@@ -162,6 +162,14 @@ func (c *HistoryConnector) QuotaBucketFor(request event.PageRequest) string {
 
 // FetchPage fetches one bounded page of person-scoped public activity.
 func (c *HistoryConnector) FetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
+	page, report, err := c.fetchPage(ctx, request)
+	if err == nil {
+		report.Progress = historyProgress(request, page)
+	}
+	return page, report, err
+}
+
+func (c *HistoryConnector) fetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
 	if c == nil || c.client == nil {
 		return event.Page{}, event.FetchReport{}, errors.New("GitHub history connector requires a client")
 	}
@@ -1238,4 +1246,28 @@ func repoName(repositoryURL, baseURL string) string {
 		return ""
 	}
 	return parts[1] + "/" + parts[2]
+}
+
+// historyProgress names the stage a history scan is in after a page. History
+// scans discover work as they go, so they report no counts.
+func historyProgress(request event.PageRequest, page event.Page) *event.Progress {
+	// The cursor after the last page no longer names the stage that finished.
+	cursor := page.NextCursor
+	if page.Done || cursor == "" {
+		cursor = request.Cursor
+	}
+	var state struct {
+		Stage string `json:"stage"`
+	}
+	_ = json.Unmarshal([]byte(cursor), &state)
+	switch state.Stage {
+	case "discover":
+		return &event.Progress{Stage: event.StageContributions}
+	case "releases":
+		return &event.Progress{Stage: event.StageReleases}
+	case "counts":
+		return &event.Progress{Stage: event.StageContributionCounts}
+	default:
+		return &event.Progress{Stage: event.StageAccount}
+	}
 }

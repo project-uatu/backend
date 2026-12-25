@@ -929,6 +929,20 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 	if err := advanceCollectionCursor(ctx, tx, claim, page.NextCursor, reachableComplete); err != nil {
 		return false, err
 	}
+	if progress := report.Progress; progress != nil {
+		var completed, total *int
+		if progress.Counted {
+			completed, total = &progress.Completed, &progress.Total
+		}
+		// progress_at ties the progress to the cursor just stored.
+		if _, err := tx.Exec(ctx, `
+			UPDATE jobs
+			SET progress_stage = $3, progress_completed = $4, progress_total = $5, progress_at = md5(cursor)
+			WHERE id = $1 AND fencing_token = $2`,
+			claim.ID, claim.Token, progress.Stage, completed, total); err != nil {
+			return false, fmt.Errorf("store collection progress: %w", err)
+		}
+	}
 	if page.Done {
 		runStatus := "succeeded"
 		if !scanComplete {
@@ -1045,13 +1059,25 @@ func enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobClaim) error {
 	return nil
 }
 
+// RetryOptions describes the failed fetch a job is retried after.
+type RetryOptions struct {
+	// ServerFailure marks a forge-side error on a commit listing; only
+	// consecutive ones at the same cursor are counted as cursor failures.
+	ServerFailure bool
+	// RateLimited marks a retry that waits for a rate limit or a pause the
+	// forge asked for, so the job list can tell it from an ordinary retry.
+	RateLimited bool
+}
+
 // RetryCollectionJob releases a claimed job for a bounded retry or marks it
-// failed after its configured attempt limit. serverFailure marks a forge-side
-// error on a commit listing; only consecutive ones at the same cursor are
-// counted as cursor failures.
+// failed after its configured attempt limit.
 func (s *Store) RetryCollectionJob(
-	ctx context.Context, claim JobClaim, cause error, retryAt time.Time, serverFailure bool,
+	ctx context.Context, claim JobClaim, cause error, retryAt time.Time, options RetryOptions,
 ) (retryErr error) {
+	waitReason := "retry"
+	if options.RateLimited {
+		waitReason = "rate_limit"
+	}
 	if cause == nil {
 		return errors.New("collection retry requires a cause")
 	}
@@ -1086,9 +1112,12 @@ func (s *Store) RetryCollectionJob(
 		        WHEN cursor_failures_at = md5(cursor) THEN cursor_failed_fetches + 1
 		        ELSE 1
 		    END,
-		    cursor_failures_at = md5(cursor), updated_at = now()
+		    cursor_failures_at = md5(cursor),
+		    wait_reason = CASE WHEN $3 = 'queued' THEN $7 ELSE '' END,
+		    wait_until = CASE WHEN $3 = 'queued' THEN $4::timestamptz ELSE NULL END,
+		    updated_at = now()
 		WHERE id = $1 AND status = 'running' AND fencing_token = $2`,
-		claim.ID, claim.Token, status, retryAt.UTC(), cause.Error(), serverFailure)
+		claim.ID, claim.Token, status, retryAt.UTC(), cause.Error(), options.ServerFailure, waitReason)
 	if err != nil {
 		return fmt.Errorf("retry collection job: %w", err)
 	}
@@ -1136,7 +1165,7 @@ func (s *Store) DeferCollectionJob(ctx context.Context, claim JobClaim, retryAt 
 		UPDATE jobs
 		SET status = 'queued', attempts = GREATEST(attempts - 1, 0), retry_at = $3,
 		    rate_limit_reset_at = $3, lease_owner = '', lease_expires_at = NULL,
-		    fencing_token = NULL, updated_at = now()
+		    fencing_token = NULL, wait_reason = 'rate_limit', wait_until = $3, updated_at = now()
 		WHERE id = $1 AND fencing_token = $2`, claim.ID, claim.Token, retryAt.UTC()); err != nil {
 		return fmt.Errorf("defer collection job: %w", err)
 	}

@@ -61,6 +61,14 @@ func (c *CommitConnector) QuotaBucket() string { return quotaBucket }
 
 // FetchPage fetches one bounded page of commits for a known public repository.
 func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
+	page, report, err := c.fetchPage(ctx, request)
+	if err == nil {
+		report.Progress = commit.ScanProgress(page, request.KnownRepositories, c.maxRepos)
+	}
+	return page, report, err
+}
+
+func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
 	if request.Source != CommitSource {
 		return event.Page{}, event.FetchReport{}, errors.New("codeberg commit request has an unexpected source")
 	}
