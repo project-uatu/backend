@@ -144,13 +144,15 @@ a failed job shows that it failed, not why; the reason is in the worker logs.
 It cannot show whether a collector is running: a queued job that never starts
 looks like a busy queue.
 
-The job list reads one index entry per source, not every stored job. With 500
-people, six sources each and 600,000 stored jobs, 95% of requests took under
-1 ms for one person and under 30 ms for an organization page of 100 on
+The job list reads a few index entries per source, not every stored job. With
+500 people, six sources each and 600,000 stored jobs, 95% of requests took
+under 2 ms for one person and under 40 ms for an organization page of 100 on
 PostgreSQL 17 with default settings. With 5,000 people and six million jobs
-they took about 3 ms and under 0.4 seconds. It returns `503` after five seconds.
-Migration `013` adds the columns and the index; collectors from an earlier
-release leave them empty, so their jobs show no `progress` or `waiting_for`.
+they took about 3 ms and under 0.5 seconds. It returns `503` after five seconds.
+Migration `013` adds the columns and the index. Collection and API reads wait
+while it runs: about 0.3 seconds for 600,000 jobs and 2.5 seconds for six
+million. Collectors from an earlier release leave the new columns empty, so
+their jobs show no `progress` or `waiting_for`.
 
 `from` and `to` are required RFC3339 timestamps for activity, coverage and
 counts; activity uses the half-open range `[from,to)`, with a default page size

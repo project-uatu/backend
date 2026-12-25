@@ -155,6 +155,29 @@ func TestStore_ListAPIJobsFollowsOnePersonsCollection(t *testing.T) {
 		t.Errorf("failed job = %+v, want no waiting state", failed)
 	}
 
+	// Consolidating duplicates in an earlier migration could leave a canceled
+	// job newer than the active one. The active job must still be listed.
+	if _, err := s.db.Exec(ctx, `UPDATE jobs SET status = 'running' WHERE id = $1`, failed.ID); err != nil {
+		t.Fatalf("reactivate job: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `
+		INSERT INTO jobs (id, person_id, forge_instance_id, source_key, status, created_at)
+		VALUES (gen_random_uuid(), $1, $2, $3, 'canceled', now() + interval '1 minute')`,
+		f.personID, f.forge.ID, SourceGitHubCommits); err != nil {
+		t.Fatalf("insert newer canceled job: %v", err)
+	}
+	if active := expect("older active job", SourceGitHubCommits+":running", SourceGitHubHistory+":succeeded"); active.Jobs[0].ID != failed.ID ||
+		active.Totals["running"] != 1 || active.Totals["canceled"] != 0 {
+		t.Errorf("jobs = %v with totals %v, want the active job, not the newer canceled one", jobSummary(active.Jobs), active.Totals)
+	}
+	if _, err := s.db.Exec(ctx, `
+		DELETE FROM jobs WHERE person_id = $1 AND status = 'canceled'`, f.personID); err != nil {
+		t.Fatalf("remove canceled job: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE jobs SET status = 'failed' WHERE id = $1`, failed.ID); err != nil {
+		t.Fatalf("restore failed job: %v", err)
+	}
+
 	// Only the latest job of a source is listed.
 	if _, err := s.EnqueueHistory(ctx, f.personID, f.forge.ID); err != nil {
 		t.Fatalf("EnqueueHistory(again): %v", err)

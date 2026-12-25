@@ -453,8 +453,9 @@ func mergeReport(dst *event.FetchReport, src event.FetchReport) {
 // historyProgress names the stage a history scan is in after a page. History
 // scans discover work as they go, so they report no counts.
 func historyProgress(request event.PageRequest, page event.Page) *event.Progress {
+	// The cursor after the last page no longer names the stage that finished.
 	cursor := page.NextCursor
-	if cursor == "" {
+	if page.Done || cursor == "" {
 		cursor = request.Cursor
 	}
 	var state struct {

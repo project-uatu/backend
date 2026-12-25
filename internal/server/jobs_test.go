@@ -112,6 +112,8 @@ func TestHandler_listJobsRejectsInvalidRequests(t *testing.T) {
 		{path: "/v1/jobs?cursor=nope", status: http.StatusBadRequest, code: "invalid_request"},
 		{path: "/v1/jobs?source=github_history", status: http.StatusBadRequest, code: "invalid_request"},
 		{path: "/v1/jobs?" + person, personErr: store.ErrNotFound, status: http.StatusNotFound, code: "not_found"},
+		{path: "/v1/jobs?" + person, personErr: errors.New("database failed"), status: http.StatusInternalServerError, code: "internal_error"},
+		{path: "/v1/jobs?" + person, personErr: fmt.Errorf("query: %w", context.DeadlineExceeded), status: http.StatusServiceUnavailable, code: "unavailable"},
 		{path: "/v1/jobs", err: errors.New("database failed"), status: http.StatusInternalServerError, code: "internal_error", calls: 1},
 		{path: "/v1/jobs", err: fmt.Errorf("query: %w", context.DeadlineExceeded), status: http.StatusServiceUnavailable, code: "unavailable", calls: 1},
 	}

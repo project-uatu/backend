@@ -217,3 +217,24 @@ func TestCommitConnector_pageLimitGapDoesNotNameTheRepository(t *testing.T) {
 		t.Errorf("gap reason %q names the repository", gaps[0].Reason)
 	}
 }
+
+func TestCommitConnector_reportsNoRepositoryCountsWithoutAnEmail(t *testing.T) {
+	connector, err := NewCommitConnector(Options{APIURL: "http://127.0.0.1:1"}, 5, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, report, err := connector.FetchPage(t.Context(), event.PageRequest{
+		ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 100,
+		KnownRepositories: []string{"team/app", "team/other"},
+		Window: event.Window{
+			From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+			To:   time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC),
+		},
+	})
+	if err != nil || !page.Done {
+		t.Fatalf("FetchPage() = done %t, %v; want a finished scan", page.Done, err)
+	}
+	if progress := report.Progress; progress == nil || progress.Stage != event.StageCommits || progress.Counted {
+		t.Errorf("progress = %+v, want the commits stage without counts because nothing was scanned", progress)
+	}
+}

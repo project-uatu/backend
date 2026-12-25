@@ -27,6 +27,17 @@ func listJobsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		if !allowQueryKeys(w, r, logger, "person_id", "status", "limit", "cursor") {
 			return
 		}
+		// One time limit covers the person lookup and the list.
+		ctx, cancel := context.WithTimeout(r.Context(), jobQueryTimeout)
+		defer cancel()
+		unavailable := func(err error, action, message string) {
+			logger.ErrorContext(r.Context(), action, "request_id", r.Header.Get("X-Request-ID"), "err", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				writeError(w, r, logger, http.StatusServiceUnavailable, "job query took too long")
+				return
+			}
+			writeError(w, r, logger, http.StatusInternalServerError, message)
+		}
 		filter := store.APIJobFilter{}
 		person, ok := oneQueryValue(w, r, logger, "person_id", false)
 		if !ok {
@@ -38,7 +49,11 @@ func listJobsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 				writeError(w, r, logger, http.StatusBadRequest, "invalid person ID")
 				return
 			}
-			if _, ok := requirePerson(w, r, s, logger, personID); !ok {
+			if _, err := s.APIPersonByID(ctx, personID); errors.Is(err, store.ErrNotFound) {
+				writeError(w, r, logger, http.StatusNotFound, "person not found")
+				return
+			} else if err != nil {
+				unavailable(err, "read API person for job list", "failed to read person")
 				return
 			}
 			filter.PersonID = personID
@@ -66,16 +81,9 @@ func listJobsHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 			}
 			filter.After = &store.APIJobCursor{Rank: int(cursor.Count), UpdatedAt: cursor.OccurredAt, ID: cursor.ID}
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), jobQueryTimeout)
-		defer cancel()
 		result, err := s.ListAPIJobs(ctx, filter)
 		if err != nil {
-			logger.ErrorContext(r.Context(), "list API jobs", "request_id", r.Header.Get("X-Request-ID"), "err", err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				writeError(w, r, logger, http.StatusServiceUnavailable, "job query took too long")
-				return
-			}
-			writeError(w, r, logger, http.StatusInternalServerError, "failed to list jobs")
+			unavailable(err, "list API jobs", "failed to list jobs")
 			return
 		}
 		response := make([]jobResponse, 0, len(result.Jobs))

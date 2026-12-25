@@ -19,7 +19,8 @@ func TestHistoryProgress(t *testing.T) {
 		{name: "discovery", page: event.Page{NextCursor: `{"stage":"discover","repos":["org/secret"]}`}, want: event.StageContributions},
 		{name: "releases", page: event.Page{NextCursor: `{"stage":"releases","tasks":[{"kind":"releases","repo":"org/secret"}]}`}, want: event.StageReleases},
 		{name: "counts", page: event.Page{NextCursor: `{"stage":"counts"}`}, want: event.StageContributionCounts},
-		{name: "last page keeps its stage", page: event.Page{NextCursor: `{"stage":"counts"}`, Done: true}, want: event.StageContributionCounts},
+		{name: "last page keeps the stage that finished", request: `{"stage":"counts"}`,
+			page: event.Page{NextCursor: `{"stage":"counts","tasks":[]}`, Done: true}, want: event.StageContributionCounts},
 		{name: "page without a cursor uses the request", request: `{"stage":"releases"}`, page: event.Page{Done: true}, want: event.StageReleases},
 	}
 	for _, tt := range tests {

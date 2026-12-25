@@ -664,10 +664,10 @@ const apiJobColumns = `
 	CASE WHEN j.progress_at = md5(j.cursor) THEN j.progress_stage ELSE '' END,
 	j.progress_completed, j.progress_total`
 
-// latestJobs is a CTE chain ending in "latest": the newest job of each
-// person, forge and source, optionally for the one person in $1. A queued or
-// running job is always the newest of its source. The recursive part steps
-// through the distinct sources on jobs_latest_idx, so older jobs are not read.
+// latestJobs is a CTE chain ending in "latest": for each person, forge and
+// source, optionally only for the person in $1, the queued or running job if
+// there is one and the newest job otherwise. The recursive part steps through
+// the distinct sources on jobs_latest_idx, so older jobs are not read.
 const latestJobs = `
 	WITH RECURSIVE sources AS (
 		(SELECT person_id, forge_instance_id, source_key FROM jobs
@@ -687,9 +687,18 @@ const latestJobs = `
 		       CASE newest.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END AS rank
 		FROM sources s
 		CROSS JOIN LATERAL (
-			SELECT * FROM jobs
-			WHERE person_id = s.person_id AND forge_instance_id = s.forge_instance_id AND source_key = s.source_key
-			ORDER BY created_at DESC, id DESC LIMIT 1
+			SELECT * FROM (
+				(SELECT * FROM jobs
+				 WHERE person_id = s.person_id AND forge_instance_id = s.forge_instance_id
+				   AND source_key = s.source_key AND status IN ('queued', 'running')
+				 LIMIT 1)
+				UNION ALL
+				(SELECT * FROM jobs
+				 WHERE person_id = s.person_id AND forge_instance_id = s.forge_instance_id
+				   AND source_key = s.source_key
+				 ORDER BY created_at DESC, id DESC LIMIT 1)
+			) candidate
+			ORDER BY (candidate.status IN ('queued', 'running')) DESC LIMIT 1
 		) newest
 	)`
 
@@ -739,7 +748,7 @@ func (s *Store) APIJobByID(ctx context.Context, jobID uuid.UUID) (APIJob, error)
 
 // ListAPIJobs returns the latest job of each person, forge and source, with
 // running, queued and failed jobs first, and totals per status.
-func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (APIJobPage, error) {
+func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (_ APIJobPage, listErr error) {
 	if filter.Limit < 1 || filter.Limit > 100 {
 		return APIJobPage{}, errors.New("job page limit must be between 1 and 100")
 	}
@@ -757,7 +766,17 @@ func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (APIJobPag
 	for _, status := range APIJobStatuses {
 		page.Totals[status] = 0
 	}
-	rows, err := s.db.Query(ctx, latestJobs+`
+	// One snapshot for both queries, so the totals describe the listed jobs.
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return APIJobPage{}, fmt.Errorf("begin API job list: %w", err)
+	}
+	defer func() {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			listErr = errors.Join(listErr, fmt.Errorf("end API job list: %w", err))
+		}
+	}()
+	rows, err := tx.Query(ctx, latestJobs+`
 		SELECT status, count(*) FROM latest GROUP BY status`, person)
 	if err != nil {
 		return APIJobPage{}, fmt.Errorf("count API jobs: %w", err)
@@ -770,7 +789,7 @@ func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (APIJobPag
 	}); err != nil {
 		return APIJobPage{}, fmt.Errorf("read API job totals: %w", err)
 	}
-	rows, err = s.db.Query(ctx, latestJobs+`
+	rows, err = tx.Query(ctx, latestJobs+`
 		SELECT `+apiJobColumns+`
 		FROM latest j
 		JOIN persons p ON p.id = j.person_id
