@@ -168,11 +168,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		return finishGitLabCommitPage(nil, cursor, len(repositories), report)
 	}
 	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
-		outcome, failureErr := cursor.ListingFailed(request, floorDate, c.maxPages, &report, statusErr.StatusCode)
-		if failureErr != nil {
-			return event.Page{}, report, failureErr
-		}
-		if !outcome.Retry {
+		if outcome := cursor.ListingFailed(request, &report, statusErr.StatusCode); !outcome.Retry {
 			return c.finishFailure(request, repository, &cursor, outcome, statusErr.StatusCode, window, report, len(repositories))
 		}
 	}
@@ -203,8 +199,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		}
 	}
 	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
-		gap, err := commit.CoverageGap(request, floorDate,
-			"commit page limit reached for a repository", true)
+		gap, err := cursor.PageLimitGap(request, floorDate)
 		if err != nil {
 			return event.Page{}, report, err
 		}

@@ -110,31 +110,37 @@ func Unavailable(status int) bool {
 }
 
 // ListingFailed reacts to a server failure with the given status on the
-// current commit listing. The first failures at a cursor are retried, unless
-// the job is on its last attempt. After
-// that a long range of a degraded repository is halved at once; anything that
-// could end in a gap first schedules a check of the repository itself as the
-// next page, so that the check gets its own quota reservation.
-func (c *Cursor) ListingFailed(
-	request event.PageRequest, floor time.Time, maxPages int, report *event.FetchReport, status int,
-) (FailureOutcome, error) {
+// current commit listing. The first failures of a whole window or of a short
+// range are retried, unless the job is on its last attempt. After that, and
+// at once for a long range of a degraded repository, it schedules a check of
+// the repository itself as the next page, so that the check gets its own
+// quota reservation. ProbeResult then narrows the range or records a gap.
+func (c *Cursor) ListingFailed(request event.PageRequest, report *event.FetchReport, status int) FailureOutcome {
 	report.ServerFailure = true
 	if report.RateLimitRemaining != nil && *report.RateLimitRemaining == 0 {
 		// The forge asked for a pause; let the runner honour it.
-		return FailureOutcome{Retry: true}, nil
+		return FailureOutcome{Retry: true}
 	}
 	short := c.Degraded() && c.Ranges[0].To.Sub(c.Ranges[0].From) <= narrowestRange
 	// A retry on the job's last attempt would fail the job and leave the
 	// repositories after this one unscanned, so go on to the check instead.
 	if (!c.Degraded() || short) && request.CursorFailures < FailureRetries && !request.LastAttempt {
-		return FailureOutcome{Retry: true}, nil
+		return FailureOutcome{Retry: true}
 	}
 	c.Pages += 1 + request.CursorFailedFetches
-	if !c.Degraded() || short || c.Pages >= maxPages {
-		c.Probe = status
-		return FailureOutcome{}, nil
+	c.Probe = status
+	return FailureOutcome{}
+}
+
+// PageLimitGap is the gap for a repository that ran out of its page budget.
+// For a degraded repository it covers only the ranges not read completely.
+func (c Cursor) PageLimitGap(request event.PageRequest, floor time.Time) (event.Gap, error) {
+	if !c.Degraded() {
+		return CoverageGap(request, floor, pageLimitGapReason, true)
 	}
-	return c.narrowAfterFailure(request, floor, maxPages)
+	return event.Gap{
+		From: c.Ranges[0].From, To: c.Ranges[len(c.Ranges)-1].To, Reason: pageLimitGapReason, Boundary: true,
+	}, nil
 }
 
 // ProbeResult reacts to the repository check scheduled by ListingFailed, given
@@ -169,7 +175,7 @@ func (c *Cursor) narrowAfterFailure(request event.PageRequest, floor time.Time, 
 	case !remaining:
 		outcome.Finished = true
 	case c.Pages >= maxPages:
-		limit, err := CoverageGap(request, floor, pageLimitGapReason, true)
+		limit, err := c.PageLimitGap(request, floor)
 		if err != nil {
 			return FailureOutcome{}, err
 		}

@@ -90,13 +90,12 @@ func TestCursor_ListingFailed(t *testing.T) {
 		{name: "last attempt checks a short range without retries", cursor: Cursor{Ranges: short}, lastAttempt: true,
 			wantProbe: true, wantPages: 1, wantRanges: 1},
 		{name: "requested pause always retries", failures: FailureRetries, paused: true, wantRetry: true},
-		{name: "long degraded range is halved at once", cursor: Cursor{Ranges: long, Pages: 4}, wantPages: 5, wantRanges: 2},
+		{name: "long degraded range is checked without retries", cursor: Cursor{Ranges: long, Pages: 4}, wantProbe: true,
+			wantPages: 5, wantRanges: 1},
 		{name: "short degraded range retries first", cursor: Cursor{Ranges: short}, failures: FailureRetries - 1,
 			wantRetry: true, wantRanges: 1},
 		{name: "short degraded range is checked before its gap", cursor: Cursor{Ranges: short}, failures: FailureRetries,
 			failedFetches: FailureRetries, wantProbe: true, wantPages: 3, wantRanges: 1},
-		{name: "page budget is checked before its gap", cursor: Cursor{Ranges: long, Pages: 9}, wantProbe: true,
-			wantPages: 10, wantRanges: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -111,10 +110,7 @@ func TestCursor_ListingFailed(t *testing.T) {
 				CursorFailures: tt.failures, CursorFailedFetches: tt.failedFetches, LastAttempt: tt.lastAttempt,
 				Window: event.Window{From: from, To: from.AddDate(1, 0, 0)},
 			}
-			outcome, err := cursor.ListingFailed(request, time.Time{}, 10, &report, 502)
-			if err != nil {
-				t.Fatalf("ListingFailed: %v", err)
-			}
+			outcome := cursor.ListingFailed(request, &report, 502)
 			if outcome.Retry != tt.wantRetry || (cursor.Probe == 502) != tt.wantProbe || len(outcome.Gaps) != 0 {
 				t.Errorf("outcome = %+v, probe = %d; want retry %t, probe %t and no gap", outcome, cursor.Probe, tt.wantRetry, tt.wantProbe)
 			}
@@ -180,6 +176,23 @@ func TestCursor_ProbeResult(t *testing.T) {
 				t.Errorf("cursor = %+v, want the check cleared and counted as one page", cursor)
 			}
 		})
+	}
+}
+
+func TestCursor_PageLimitGapCoversOnlyUnreadRanges(t *testing.T) {
+	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	request := event.PageRequest{Window: event.Window{From: from, To: from.AddDate(1, 0, 0)}}
+	whole, err := Cursor{}.PageLimitGap(request, time.Time{})
+	if err != nil || !whole.From.Equal(from) || !whole.To.Equal(request.Window.To) {
+		t.Errorf("PageLimitGap(whole window) = %+v, %v; want the request window", whole, err)
+	}
+	// The first half was read; two ranges of the second half are still pending.
+	pending := Cursor{Ranges: []Range{
+		{From: from.AddDate(0, 6, 0), To: from.AddDate(0, 9, 0)}, {From: from.AddDate(0, 9, 0), To: from.AddDate(1, 0, 0)},
+	}}
+	gap, err := pending.PageLimitGap(request, time.Time{})
+	if err != nil || !gap.From.Equal(from.AddDate(0, 6, 0)) || !gap.To.Equal(from.AddDate(1, 0, 0)) || !gap.Boundary {
+		t.Errorf("PageLimitGap(narrowed) = %+v, %v; want only the pending ranges", gap, err)
 	}
 }
 

@@ -190,8 +190,9 @@ release during a rolling update can record a named reason until it is replaced.
 A repository whose commit listing keeps returning `500`, `502`, `503` or `504`
 does not stop the scan. After two retries the collector checks, as a request of
 its own, that the repository itself still answers. If it does, the collector
-halves the date range until the forge can serve it. A range of 30 days or less
-is retried twice and checked again before it becomes a coverage gap. If the
+halves the date range, and repeats the check before each further halving, until
+the forge can serve it. A range of 30 days or less is retried twice and checked
+again before it becomes a coverage gap. If the
 check fails, the forge is treated as down: the job retries as before and no gap
 is written. This only covers outages the repository endpoint shows; if commit
 listings alone fail for every repository, gaps are written. A repository that

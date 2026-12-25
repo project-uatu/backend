@@ -159,11 +159,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
 	}
 	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
-		outcome, failureErr := cursor.ListingFailed(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, &report, statusErr.StatusCode)
-		if failureErr != nil {
-			return event.Page{}, report, failureErr
-		}
-		if !outcome.Retry {
+		if outcome := cursor.ListingFailed(request, &report, statusErr.StatusCode); !outcome.Retry {
 			return c.finishFailure(request, repository, &cursor, outcome, statusErr.StatusCode, window, report, len(repositories))
 		}
 	}
@@ -187,8 +183,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	cursor.Pages += 1 + request.CursorFailedFetches
 	hasNext := strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Hasmore")), "true")
 	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
-		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			"commit page limit reached for a repository", true)
+		gap, err := cursor.PageLimitGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC))
 		if err != nil {
 			return event.Page{}, report, err
 		}
