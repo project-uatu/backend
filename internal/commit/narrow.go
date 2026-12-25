@@ -84,10 +84,11 @@ func (c *Cursor) Narrow(request event.PageRequest, floor time.Time) (*event.Gap,
 }
 
 // NarrowAfterFailure applies one server failure to the current repository: it
-// counts the request against the page budget and narrows the date range. It
+// counts the request and its earlier retries against the page budget and
+// narrows the date range. It
 // returns the gaps to record and whether the repository is finished.
 func (c *Cursor) NarrowAfterFailure(request event.PageRequest, floor time.Time, maxPages int) ([]event.Gap, bool, error) {
-	c.Pages++
+	c.Pages += 1 + request.CursorFailures
 	var gaps []event.Gap
 	gap, remaining, err := c.Narrow(request, floor)
 	if err != nil {
@@ -107,6 +108,58 @@ func (c *Cursor) NarrowAfterFailure(request event.PageRequest, floor time.Time, 
 		return nil, false, err
 	}
 	return append(gaps, limit), true, nil
+}
+
+// FailureDecision is what a connector does with a server failure on a commit
+// listing.
+type FailureDecision int
+
+const (
+	// RetryFailure returns the error so the runner retries with backoff.
+	RetryFailure FailureDecision = iota
+	// NarrowFailure narrows the date range with NarrowAfterFailure.
+	NarrowFailure
+	// SkipUnavailable records the repository as unavailable and moves on.
+	SkipUnavailable
+)
+
+// Unavailable reports whether a status means the forge refuses to serve a
+// repository, as opposed to failing.
+func Unavailable(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusConflict ||
+		status == http.StatusUnavailableForLegalReasons
+}
+
+// DecideFailure decides how to react to a server failure on the current
+// commit listing. Before the first narrowing and before every gap it calls
+// probe, which requests the repository itself and returns its HTTP status, if
+// any, and error. A probe that fails means the forge is down, so the failure
+// is retried and no gap is written. The second result is the probe's status
+// for SkipUnavailable.
+func (c *Cursor) DecideFailure(
+	request event.PageRequest, maxPages int, report *event.FetchReport, probe func() (int, error),
+) (FailureDecision, int) {
+	if report.RateLimitRemaining != nil && *report.RateLimitRemaining == 0 {
+		// The forge asked for a pause; let the runner honour it.
+		return RetryFailure, 0
+	}
+	if c.Degraded() && !c.NextFailureRecordsGap(maxPages) {
+		return NarrowFailure, 0
+	}
+	if !c.Degraded() && request.CursorFailures < FailureRetries {
+		return RetryFailure, 0
+	}
+	report.Requests++
+	c.Pages++
+	status, err := probe()
+	switch {
+	case err == nil:
+		return NarrowFailure, 0
+	case Unavailable(status):
+		return SkipUnavailable, status
+	default:
+		return RetryFailure, 0
+	}
 }
 
 // NextFailureRecordsGap reports whether another server failure would record a

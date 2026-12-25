@@ -141,8 +141,20 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		advanceForgejoCommitRepository(&cursor)
 		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
 	}
-	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) &&
-		c.narrowable(ctx, request, cursor, owner, name, &report) {
+	decision, probeStatus := commit.RetryFailure, 0
+	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
+		decision, probeStatus = cursor.DecideFailure(request, c.maxPages, &report, func() (int, error) {
+			return c.probeRepository(ctx, owner, name, &report)
+		})
+	}
+	if decision == commit.SkipUnavailable {
+		if err := appendForgejoCommitGap(request, &report, repository, probeStatus); err != nil {
+			return event.Page{}, report, err
+		}
+		advanceForgejoCommitRepository(&cursor)
+		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
+	}
+	if decision == commit.NarrowFailure {
 		gaps, finished, err := cursor.NarrowAfterFailure(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages)
 		if err != nil {
 			return event.Page{}, report, err
@@ -174,7 +186,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			events = append(events, raw)
 		}
 	}
-	cursor.Pages++
+	cursor.Pages += 1 + request.CursorFailures
 	hasNext := strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Hasmore")), "true")
 	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -327,23 +339,16 @@ func finishForgejoCommitPage(
 	return event.Page{Events: events, NextCursor: next}, report, nil
 }
 
-// repositoryReachable tells a failure of one repository's commit listing from
-// a forge outage: during an outage the repository itself fails as well.
-func (c *CommitConnector) repositoryReachable(ctx context.Context, owner, name string, report *event.FetchReport) bool {
+// probeRepository requests the repository itself. It tells a failure of one
+// repository's commit listing from a forge outage, during which the
+// repository fails as well.
+func (c *CommitConnector) probeRepository(ctx context.Context, owner, name string, report *event.FetchReport) (int, error) {
 	path := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(name))
 	_, upstream, err := c.client.Get(ctx, path, nil, quotaBucket)
 	mergeReport(report, upstream)
-	return err == nil
-}
-
-// narrowable decides whether a server failure may narrow the date range or
-// must be returned for a retry. It checks the repository before the first
-// narrowing and before every gap, so a forge outage never writes one.
-func (c *CommitConnector) narrowable(
-	ctx context.Context, request event.PageRequest, cursor commit.Cursor, owner, name string, report *event.FetchReport,
-) bool {
-	if cursor.Degraded() {
-		return !cursor.NextFailureRecordsGap(c.maxPages) || c.repositoryReachable(ctx, owner, name, report)
+	var statusErr *forgehttp.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode, err
 	}
-	return request.CursorFailures >= commit.FailureRetries && c.repositoryReachable(ctx, owner, name, report)
+	return 0, err
 }

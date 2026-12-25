@@ -3,6 +3,7 @@
 package gitlab
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,15 +22,23 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 		failLongerThan time.Duration // the bad repository fails for longer ranges; zero fails always
 		outage         bool          // the repository itself fails too, after verification
 		outageAfter    int           // metadata requests answered before the outage; default 1
+		outageStatus   int           // status of the repository during the outage; default 502
+		retryAfter     bool          // the failing listing asks for a pause
+		wantProbes     int
 		cursorFailures int
 		wantErr        bool
 		wantBadCommits int
 		wantGap        string
 	}{
 		{name: "retries before narrowing", cursorFailures: commit.FailureRetries - 1, wantErr: true},
-		{name: "forge outage writes no gap", outage: true, cursorFailures: commit.FailureRetries, wantErr: true},
-		{name: "forge outage during narrowing writes no gap", outage: true, outageAfter: 2,
+		{name: "forge outage writes no gap", outage: true, cursorFailures: commit.FailureRetries,
+			wantErr: true, wantProbes: 1},
+		{name: "requested pause is honoured without a probe", retryAfter: true,
 			cursorFailures: commit.FailureRetries, wantErr: true},
+		{name: "repository removed while its listing fails", outage: true, outageStatus: http.StatusNotFound,
+			cursorFailures: commit.FailureRetries, wantGap: "repository is unavailable, not public, or a fork"},
+		{name: "forge outage during narrowing writes no gap", outage: true, outageAfter: 2,
+			cursorFailures: commit.FailureRetries, wantErr: true, wantProbes: 2},
 		{name: "always failing repository does not block the next", cursorFailures: commit.FailureRetries,
 			wantGap: commit.ServerFailureGapReason},
 		{name: "shorter ranges are read", failLongerThan: 100 * 24 * time.Hour,
@@ -51,11 +60,16 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 				case "/projects/bad%2Frepo":
 					metadataRequests++
 					if tt.outage && metadataRequests > max(tt.outageAfter, 1) {
-						http.Error(w, "{}", http.StatusBadGateway)
+						http.Error(w, "{}", cmp.Or(tt.outageStatus, http.StatusBadGateway))
 						return
 					}
 					_, _ = w.Write([]byte(`{"id":7,"path_with_namespace":"bad/repo","visibility":"public"}`))
 				case "/projects/bad%2Frepo/repository/commits":
+					if tt.retryAfter {
+						w.Header().Set("Retry-After", "60")
+						http.Error(w, "{}", http.StatusServiceUnavailable)
+						return
+					}
 					if tt.failLongerThan == 0 || until.Sub(since) > tt.failLongerThan {
 						http.Error(w, "{}", http.StatusInternalServerError)
 						return
@@ -87,6 +101,7 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 			var gaps []event.Gap
 			var skips []event.RepositorySkip
 			var fetchErr error
+			var failed event.FetchReport
 			for range 100 {
 				// The runner reports earlier failures only for the cursor they happened at.
 				request.CursorFailures = 0
@@ -97,7 +112,7 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 				gaps = append(gaps, report.Gaps...)
 				skips = append(skips, report.Skips...)
 				if err != nil {
-					fetchErr = err
+					fetchErr, failed = err, report
 					break
 				}
 				events = append(events, page.Events...)
@@ -109,6 +124,11 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 			if tt.wantErr {
 				if fetchErr == nil || len(gaps) != 0 {
 					t.Fatalf("error = %v, gaps = %+v; want the failure returned for a retry and no gap", fetchErr, gaps)
+				}
+				// The first metadata request verifies the repository; the runner counts the listing.
+				if probes := metadataRequests - 1; probes != tt.wantProbes || failed.Requests != min(tt.wantProbes, 1) {
+					t.Errorf("probes = %d, extra requests on the failed page = %d; want %d and %d",
+						probes, failed.Requests, tt.wantProbes, min(tt.wantProbes, 1))
 				}
 				return
 			}
@@ -139,7 +159,7 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 			if tt.wantGap != "" && !found {
 				t.Errorf("gaps = %+v, want one with reason %q", gaps, tt.wantGap)
 			}
-			if len(skips) == 0 || skips[0].Repository != "bad/repo" || skips[0].Status != http.StatusInternalServerError {
+			if len(skips) == 0 || skips[0].Repository != "bad/repo" || skips[0].Status != cmp.Or(tt.outageStatus, http.StatusInternalServerError) {
 				t.Errorf("skips = %+v, want the failing repository and status for the operator log", skips)
 			}
 			if strings.Contains(request.Cursor, "bad/repo") {
