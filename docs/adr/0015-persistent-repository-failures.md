@@ -42,7 +42,7 @@ Three facts constrain the fix:
 | Keep retrying; skip nothing | No false gaps | One repository blocks the rest of the scan, as today |
 | Always scan in fixed yearly windows | Stateless; avoids long ranges | Multiplies requests for every repository and person against the host quota |
 | Request smaller pages | No new state | Tested in #46: `per_page=10` still returned `500` |
-| Retry first, then narrow the date range, then record a gap | Reads what the host can serve; bounded | New cursor state and one new job column |
+| Retry first, then narrow the date range, then record a gap | Reads what the host can serve; bounded | New cursor state and two new job columns |
 
 ## Decision
 
@@ -56,43 +56,62 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
 
 ### Counting failures at one cursor
 
-- Add `jobs.cursor_failures`, the number of consecutive failed fetches at the
-  current cursor. A retry after a failed fetch increments it. Persisting a page
-  that changes the cursor resets it to zero.
-- Pass the value to connectors in the page request.
+- Add `jobs.cursor_failures` and `jobs.cursor_failures_at`. The first is the
+  number of consecutive fetches at one cursor that failed with a status from
+  Scope on a commit listing. The second identifies the cursor the count belongs
+  to, so the count lapses whenever the cursor changes, also when a collector
+  from an earlier release advances it.
+- Any other failed fetch at that cursor, such as a rate limit, a transport
+  error or an invalid response, resets the count to zero.
+- Pass the count to connectors in the page request.
 
-### Retry, then narrow, then gap
+### One request per page
+
+Every step below is one upstream request with its own quota reservation, as
+ADR 0005 and ADR 0010 require. A step that needs a second request stores that
+in the cursor and returns an empty page, and the next page makes the request.
+Failed pages still leave the cursor unchanged (ADR 0005): narrowing progress is
+only ever written by a page that succeeds.
+
+### Retry, then check, then narrow, then gap
 
 1. While `cursor_failures` is below 2, the connector returns the error and the
    runner retries with its existing backoff.
-2. On the next failure the connector checks the repository's metadata endpoint,
-   which it already uses for verification.
+2. On the next failure the connector schedules a check of the repository's
+   metadata endpoint, which it already uses for verification, as the next page.
    - If it returns `404`, `409` or `451`, the repository is gone. It gets the
      existing unavailable gap from ADR 0010 and the scan moves on.
    - If it fails in any other way, the host is treated as unhealthy. The error
-     is returned, and no gap is written.
+     is returned, the check stays pending, and no gap is written.
    - If it succeeds, the failure is specific to the commit listing and the
      repository is marked degraded in the cursor.
 3. For a degraded repository the connector halves the date range and scans the
-   halves in order. A further `5xx` on a range halves it again without spending
-   another job attempt.
-4. A range of 30 days or less that still fails is recorded as a boundary
-   coverage gap for that range, and the scan continues.
-5. Requests for a repository, including failed ones, earlier retries and
+   halves in order. A further failure on a range longer than 30 days halves it
+   again without a retry and without spending a job attempt.
+4. A range of 30 days or less that fails is retried like rule 1. If it still
+   fails, the metadata check of rule 2 runs again. Only when the repository
+   still answers is the range recorded as a boundary coverage gap, and the
+   scan continues.
+5. Requests for a repository, including failed listings, their retries and
    metadata checks, count against the existing page budget
-   (`UATU_COMMIT_MAX_PAGES`). Reaching it ends the repository with the existing
-   page-limit gap. A metadata check on a page that ends in an error is not
-   counted, because a failed page does not change the cursor.
+   (`UATU_COMMIT_MAX_PAGES`). Reaching it runs the metadata check of rule 2 and
+   then ends the repository with the existing page-limit gap.
 6. A failure that carries `Retry-After` or an exhausted rate limit is always
    returned to the runner, without a metadata check or narrowing, so the
    requested pause is honoured.
-7. Before a failure records a gap under rule 4 or 5, the connector checks the
-   metadata endpoint again. If that fails, the error is returned for a retry
-   and no gap is written, so an outage that starts during narrowing leaves no
-   false gap.
 
-The cursor stores the pending ranges, so a restart resumes where it stopped. It
-does not store repository paths.
+A window without a start uses the per-forge floor from ADR 0010 for the ranges
+and the gaps.
+
+### Cursor compatibility
+
+The cursor stores the pending ranges and a pending check, so a restart resumes
+where it stopped. It does not store repository paths.
+
+While either is set, the cursor encodes its page as `0` and carries the real
+page in a separate field. Collectors from earlier releases reject a page below
+1, so they fail the fetch and retry the job later instead of reading the wrong
+pages and dropping the pending ranges.
 
 ### Diagnostics
 
@@ -105,33 +124,45 @@ does not store repository paths.
 
 ## Consequences
 
-- One repository that keeps failing costs at most two retried job attempts.
-  A job can still run out of attempts if about four repositories behave this
-  way in one scan.
+- The no-gap guarantee during an outage covers only outages the metadata
+  endpoint shows. If commit listings fail for every repository while metadata
+  still answers, repositories are narrowed and gaps are written.
+- Each retry spends a job attempt, and attempts are not restored. With the
+  default budget of 20 pages, one repository that fails for every range uses
+  up to 8 of the job's 10 attempts before the budget ends it. A second such
+  repository in the same scan fails the job.
 - A boundary gap is not retried by later incremental scans. Commits in a range
   the host could not serve stay missing until a new backfill.
-- A degraded repository needs more requests, bounded by the page budget.
-- Every metadata check is counted in the stored fetch report.
-- The metadata check adds one request when a repository becomes degraded and
-  one before each gap. These share a page with the failed listing, so they are
-  not reserved against the quota bucket; this is an exception to the
-  one-request-per-page rule in ADR 0010.
+- Until [#54](https://github.com/project-uatu/backend/issues/54) is fixed, a
+  commit scan that ends with any boundary gap is followed by full backfills,
+  which repeat the retry and narrowing cost for a repository that keeps
+  failing.
+- A degraded repository needs more requests, bounded by the page budget. A
+  repository that was being checked when an outage ended is narrowed once even
+  if its listing has recovered.
 - Operator logs contain names of public repositories next to a job. Log access
   and retention need the same care as other operational data.
-- Schema: one integer column on `jobs`. Workers on the previous release ignore
-  it and the new cursor fields, so they keep the old behaviour for jobs they
-  claim during a rolling update.
+- Schema: two columns on `jobs`. During a rolling update, a collector from an
+  earlier release that claims a job with a narrowed cursor spends an attempt
+  on it and leaves it for a current collector. Old collectors should be
+  replaced promptly.
 
 ## Validation
 
 - A repository that always returns `5xx` does not stop later repositories.
-- A `5xx` that clears within two retries leaves no gap.
+- A `5xx` that clears within two retries leaves no gap, for a whole window and
+  for a short range of a degraded repository.
 - A long range that fails while shorter ranges succeed yields the commits from
   the shorter ranges, and a gap only for ranges that still fail.
-- A host-wide `5xx`, including the metadata endpoint, writes no gap, whether
-  it starts before or during narrowing.
-- Narrowing stays within the page budget and the host quota, and resumes after
-  a restart.
-- `cursor_failures` increments on retry and resets when the cursor advances.
+- A `5xx` on the metadata endpoint writes no gap, whether it starts before or
+  during narrowing.
+- A repository removed while its listing fails is skipped as unavailable.
+- Every page makes exactly one upstream request.
+- A failure with `Retry-After` is returned without a check or narrowing.
+- Only consecutive listing failures with a status from Scope are counted; the
+  count lapses when the cursor changes and resets on any other failure.
+- A cursor with pending ranges or a pending check is rejected by the previous
+  release's cursor validation, and resumes after a restart.
+- A window without a start is narrowed from the per-forge floor.
 - No gap reason names a repository; the warning log does.
 - The same tests pass for GitHub, GitLab and Forgejo.
