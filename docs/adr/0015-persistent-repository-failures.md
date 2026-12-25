@@ -68,10 +68,19 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
 ### One request per page
 
 Every step below is one upstream request with its own quota reservation, as
-ADR 0005 and ADR 0010 require. A step that needs a second request stores that
-in the cursor and returns an empty page, and the next page makes the request.
-Failed pages still leave the cursor unchanged (ADR 0005): narrowing progress is
-only ever written by a page that succeeds.
+ADR 0005 and ADR 0010 require.
+
+A connector reacts to a failed listing in one of two ways:
+
+- **Retry:** it returns the error. The page fails, the cursor stays unchanged
+  (ADR 0005), a job attempt is spent, and the failure count goes up.
+- **Control page:** it handles the failure itself and returns a successful page
+  with no events and a new cursor. The new cursor holds the next step: a
+  pending metadata check, the halved ranges, or the next range or repository
+  after a gap. No attempt is spent, and the failure is logged, not stored as an
+  error.
+
+Narrowing progress is therefore only ever written by a successful page.
 
 ### Retry, then check, then narrow, then gap
 
@@ -87,7 +96,8 @@ only ever written by a page that succeeds.
      repository is marked degraded in the cursor.
 3. For a degraded repository the connector halves the date range and scans the
    halves in order. A further failure on a range longer than 30 days halves it
-   again without a retry and without spending a job attempt.
+   again with a control page, so without a retry and without spending a job
+   attempt.
 4. A range of 30 days or less that fails is retried like rule 1. If it still
    fails, the metadata check of rule 2 runs again. Only when the repository
    still answers is the range recorded as a boundary coverage gap, and the
@@ -95,7 +105,10 @@ only ever written by a page that succeeds.
 5. Requests for a repository, including failed listings, their retries and
    metadata checks, count against the existing page budget
    (`UATU_COMMIT_MAX_PAGES`). Reaching it runs the metadata check of rule 2 and
-   then ends the repository with the existing page-limit gap.
+   then ends the repository with the existing page-limit gap. The budget is
+   checked when a control page counts the requests, so a repository can exceed
+   it by at most three requests: the two retries of a failing listing and the
+   final metadata check.
 6. A failure that carries `Retry-After` or an exhausted rate limit is always
    returned to the runner, without a metadata check or narrowing, so the
    requested pause is honoured.
@@ -137,7 +150,8 @@ pages and dropping the pending ranges.
   commit scan that ends with any boundary gap is followed by full backfills,
   which repeat the retry and narrowing cost for a repository that keeps
   failing.
-- A degraded repository needs more requests, bounded by the page budget. A
+- A degraded repository needs more requests, bounded by the page budget plus
+  at most three requests. A
   repository that was being checked when an outage ended is narrowed once even
   if its listing has recovered.
 - Operator logs contain names of public repositories next to a job. Log access
