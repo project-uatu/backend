@@ -183,8 +183,8 @@ events.
 
 Coverage gap reasons never name a repository, so a repository that later became
 private is not exposed through `gap_reason`; the number of gaps still shows how
-many repositories were skipped. Migration `010` removes repository names from
-reasons stored by earlier releases. A replica still running the previous
+many repositories were skipped. Migrations `010` and `011` remove repository
+names from reasons stored by earlier releases. A replica still running the previous
 release during a rolling update can record a named reason until it is replaced.
 
 `serve` and `collect` do not change the database schema. Run `uatu migrate`

@@ -119,7 +119,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	filters := commit.GitHubAuthorFilters(request)
 	if cursor.AuthorFilter >= len(filters) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			fmt.Sprintf("no verified author filter is available for %s", repository), true)
+			"no verified author filter is available for a repository", true)
 		if err != nil {
 			return event.Page{}, report, err
 		}
@@ -178,7 +178,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	hasNext := forgehttp.HasNextPage(headers)
 	if cursor.Pages >= c.maxPages && (hasNext || cursor.AuthorFilter+1 < len(filters)) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			fmt.Sprintf("commit page limit reached for %s", repository), true)
+			"commit page limit reached for a repository", true)
 		if err != nil {
 			return event.Page{}, report, err
 		}
