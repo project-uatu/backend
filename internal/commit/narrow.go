@@ -109,6 +109,17 @@ func (c *Cursor) NarrowAfterFailure(request event.PageRequest, floor time.Time, 
 	return append(gaps, limit), true, nil
 }
 
+// NextFailureRecordsGap reports whether another server failure would record a
+// gap for a degraded repository, either for a short range or for the page
+// budget. Connectors confirm the repository still answers before that, so a
+// forge outage during narrowing writes no gap.
+func (c Cursor) NextFailureRecordsGap(maxPages int) bool {
+	if !c.Degraded() {
+		return false
+	}
+	return c.Ranges[0].To.Sub(c.Ranges[0].From) <= narrowestRange || c.Pages+1 >= maxPages
+}
+
 // FailureAction names the outcome of NarrowAfterFailure for operator logs.
 func FailureAction(gaps []event.Gap, finished bool) string {
 	switch {

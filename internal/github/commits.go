@@ -165,7 +165,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		return page, report, pageErr
 	}
 	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) &&
-		(cursor.Degraded() || request.CursorFailures >= commit.FailureRetries && c.repositoryReachable(ctx, owner, name, &report)) {
+		c.narrowable(ctx, request, cursor, owner, name, &report) {
 		gaps, finished, narrowErr := cursor.NarrowAfterFailure(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages)
 		if narrowErr != nil {
 			return event.Page{}, report, narrowErr
@@ -361,4 +361,16 @@ func commitPage(events []event.RawEvent, cursor commit.Cursor, repositoryCount i
 		return event.Page{}, err
 	}
 	return event.Page{Events: events, NextCursor: next}, nil
+}
+
+// narrowable decides whether a server failure may narrow the date range or
+// must be returned for a retry. It checks the repository before the first
+// narrowing and before every gap, so a forge outage never writes one.
+func (c *CommitConnector) narrowable(
+	ctx context.Context, request event.PageRequest, cursor commit.Cursor, owner, name string, report *event.FetchReport,
+) bool {
+	if cursor.Degraded() {
+		return !cursor.NextFailureRecordsGap(c.maxPages) || c.repositoryReachable(ctx, owner, name, report)
+	}
+	return request.CursorFailures >= commit.FailureRetries && c.repositoryReachable(ctx, owner, name, report)
 }

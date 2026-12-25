@@ -191,8 +191,9 @@ A repository whose commit listing keeps returning `500`, `502`, `503` or `504`
 does not stop the scan. After two retries, and only if the repository itself
 still answers, the collector halves the date range until the forge can serve
 it. A range of 30 days or less that still fails becomes a coverage gap, and all
-requests count against `UATU_COMMIT_MAX_PAGES`. When the forge itself is down
-the job retries as before and no gap is written. Whenever a scan skips or
+requests count against `UATU_COMMIT_MAX_PAGES`. The collector checks that the
+repository still answers before it writes such a gap, so when the forge itself
+is down the job retries as before and no gap is written. Whenever a scan skips or
 narrows a repository, the worker logs the repository, HTTP status and date
 range at warning level, so restrict access to worker logs accordingly.
 Migration `012` adds the `jobs.cursor_failures` counter this relies on.

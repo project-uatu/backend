@@ -20,6 +20,7 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 		name           string
 		failLongerThan time.Duration // the bad repository fails for longer ranges; zero fails always
 		outage         bool          // the repository itself fails too, after verification
+		outageAfter    int           // metadata requests answered before the outage; default 1
 		cursorFailures int
 		wantErr        bool
 		wantBadCommits int
@@ -27,6 +28,8 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 	}{
 		{name: "retries before narrowing", cursorFailures: commit.FailureRetries - 1, wantErr: true},
 		{name: "forge outage writes no gap", outage: true, cursorFailures: commit.FailureRetries, wantErr: true},
+		{name: "forge outage during narrowing writes no gap", outage: true, outageAfter: 2,
+			cursorFailures: commit.FailureRetries, wantErr: true},
 		{name: "always failing repository does not block the next", cursorFailures: commit.FailureRetries,
 			wantGap: commit.ServerFailureGapReason},
 		{name: "shorter ranges are read", failLongerThan: 100 * 24 * time.Hour,
@@ -47,7 +50,7 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 				switch r.URL.EscapedPath() {
 				case "/projects/bad%2Frepo":
 					metadataRequests++
-					if tt.outage && metadataRequests > 1 {
+					if tt.outage && metadataRequests > max(tt.outageAfter, 1) {
 						http.Error(w, "{}", http.StatusBadGateway)
 						return
 					}
