@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/project-uatu/backend/internal/commit"
 	"github.com/project-uatu/backend/internal/event"
 	"github.com/project-uatu/backend/internal/forgehttp"
 	"github.com/project-uatu/backend/internal/identity"
@@ -565,6 +566,17 @@ func (c *HistoryConnector) verifyRepo(ctx context.Context, request event.PageReq
 	body, upstreamReport, err := c.client.do(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
+		var statusErr *StatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+			gap, gapErr := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
+				"GitHub repository returned HTTP 404; repository coverage unavailable", true)
+			if gapErr != nil {
+				return nil, gapErr
+			}
+			report.Gaps = append(report.Gaps, gap)
+			popTask(state)
+			return nil, nil
+		}
 		return nil, err
 	}
 	var repository struct {

@@ -4,6 +4,7 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -552,6 +553,137 @@ func TestHistoryConnector_RejectsPrivateRepositoryEvents(t *testing.T) {
 	}
 	if len(page.Events) != 0 {
 		t.Errorf("private repository events = %d, want zero", len(page.Events))
+	}
+}
+
+func TestHistoryConnector_VerifyRepoNotFoundRecordsGapAndContinues(t *testing.T) {
+	var repositoryRequests, searchRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/secret/private-repo":
+			repositoryRequests++
+			w.WriteHeader(http.StatusNotFound)
+		case "/search/issues":
+			searchRequests++
+			_, _ = w.Write([]byte(`{"total_count":0,"incomplete_results":false,"items":[]}`))
+		default:
+			t.Errorf("request path = %q, want repository verification or search", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	connector := NewHistoryConnector(NewClient("", server.Client()))
+	connector.client.baseURL = server.URL
+	cursor, err := json.Marshal(scanState{
+		Login: "octocat", AccountID: "42", Stage: "discover",
+		Tasks: []scanTask{
+			{
+				Kind: "verify_repo", Repo: "secret/private-repo", EventType: "authored_issue",
+				Records: []json.RawMessage{json.RawMessage(`{"number":7,"user":{"id":42}}`)},
+			},
+			{Kind: "authored_issue", Start: "2020-01-01", End: "2020-01-01", Page: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode test cursor: %v", err)
+	}
+	request := historyRequest(t, string(cursor))
+	page, report, err := connector.FetchPage(t.Context(), request)
+	if err != nil {
+		t.Fatalf("FetchPage(404 verification): %v", err)
+	}
+	if repositoryRequests != 1 || page.NextCursor == "" || page.NextCursor == string(cursor) {
+		t.Errorf("FetchPage(404 verification) requests/cursor = %d/%q, want one request and an advanced cursor",
+			repositoryRequests, page.NextCursor)
+	}
+	if len(report.Gaps) != 1 {
+		t.Fatalf("FetchPage(404 verification) gaps = %+v, want one explicit gap", report.Gaps)
+	}
+	gap := report.Gaps[0]
+	if !gap.From.Equal(request.Window.From) || !gap.To.Equal(request.Window.To) || gap.Reason == "" || !gap.Boundary {
+		t.Errorf("404 coverage gap = %+v, want the request window and a boundary gap", gap)
+	}
+	if strings.Contains(gap.Reason, "secret") || strings.Contains(gap.Reason, "private-repo") {
+		t.Errorf("404 coverage gap reason = %q, want no private repository path", gap.Reason)
+	}
+	var state scanState
+	if err := json.Unmarshal([]byte(page.NextCursor), &state); err != nil {
+		t.Fatalf("decode advanced cursor: %v", err)
+	}
+	if len(state.Tasks) != 1 || state.Tasks[0].Kind != "authored_issue" {
+		t.Errorf("advanced tasks = %+v, want the search task to continue", state.Tasks)
+	}
+
+	request.Cursor = page.NextCursor
+	continued, _, err := connector.FetchPage(t.Context(), request)
+	if err != nil {
+		t.Fatalf("FetchPage(next task): %v", err)
+	}
+	if searchRequests != 1 || len(continued.Events) != 0 {
+		t.Errorf("next task requests/events = %d/%d, want one completed search", searchRequests, len(continued.Events))
+	}
+}
+
+func TestHistoryConnector_VerifyRepoNotFoundUsesDefaultGapWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	connector := NewHistoryConnector(NewClient("", server.Client()))
+	connector.client.baseURL = server.URL
+	cursor, err := json.Marshal(scanState{
+		Login: "octocat", AccountID: "42", Stage: "discover",
+		Tasks: []scanTask{
+			{Kind: "verify_repo", Repo: "owner/repo"},
+			{Kind: "authored_issue", Start: "2020-01-01", End: "2020-01-01", Page: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode test cursor: %v", err)
+	}
+	request := historyRequest(t, string(cursor))
+	request.Window = event.Window{}
+	_, report, err := connector.FetchPage(t.Context(), request)
+	if err != nil {
+		t.Fatalf("FetchPage(404 with zero window): %v", err)
+	}
+	if len(report.Gaps) != 1 {
+		t.Fatalf("FetchPage(404 with zero window) gaps = %+v, want one gap", report.Gaps)
+	}
+	gap := report.Gaps[0]
+	if gap.From.IsZero() || gap.To.IsZero() || !gap.From.Before(gap.To) {
+		t.Errorf("404 coverage gap = %+v, want a valid default window", gap)
+	}
+}
+
+func TestHistoryConnector_VerifyRepoNonNotFoundErrorStillFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	connector := NewHistoryConnector(NewClient("", server.Client()))
+	connector.client.baseURL = server.URL
+	cursor, err := json.Marshal(scanState{
+		Login: "octocat", AccountID: "42", Stage: "discover",
+		Tasks: []scanTask{{Kind: "verify_repo", Repo: "owner/repo"}},
+	})
+	if err != nil {
+		t.Fatalf("encode test cursor: %v", err)
+	}
+	request := historyRequest(t, string(cursor))
+	page, report, err := connector.FetchPage(t.Context(), request)
+	if err == nil {
+		t.Fatal("FetchPage(500 verification) error = nil, want an HTTP error")
+	}
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusInternalServerError {
+		t.Errorf("FetchPage(500 verification) error = %v, want HTTP 500 StatusError", err)
+	}
+	if page.NextCursor != "" || len(report.Gaps) != 0 {
+		t.Errorf("FetchPage(500 verification) = cursor %q, gaps %+v; want no advance or gap", page.NextCursor, report.Gaps)
 	}
 }
 
