@@ -833,6 +833,21 @@ func TestHistoryConnector_RateLimitRetryAfter(t *testing.T) {
 	}
 }
 
+func TestClient_ResolveAccountTransportErrorOmitsRequestURL(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	client := NewClient("test-token", nil)
+	client.baseURL = server.URL
+	server.Close()
+
+	_, _, err := client.ResolveAccount(t.Context(), "private-login")
+	if err == nil {
+		t.Fatal("ResolveAccount against a closed server succeeded, want a transport error")
+	}
+	if strings.Contains(err.Error(), "private-login") {
+		t.Errorf("transport error leaks the request URL: %v", err)
+	}
+}
+
 func TestHistoryConnector_ResolveAccountRateLimitReport(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/users/octocat" {

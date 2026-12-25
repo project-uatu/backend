@@ -164,6 +164,10 @@ curl -H "Authorization: Bearer $UATU_API_KEY" \
 | `UATU_COMMIT_MAX_PAGES` | `20` | Maximum pages of 100 commits scanned per repository (1–1000) |
 | `UATU_FORGES` | All | Comma-separated enabled forges: `github.com`, `gitlab.com`, `codeberg.org` |
 
+Forge tokens are sent only to the configured forge API host. `collect` follows
+redirects within that host and treats a redirect to any other host, or from
+HTTPS to HTTP, as a failed request.
+
 Migration `007` renames the GitHub-named tables to `source_accounts` and
 `known_repositories` and keeps updatable views under the old names so the
 previous release keeps working during a rolling update. Do not create GitLab or

@@ -1039,7 +1039,7 @@ func (c *Client) doWithHeaders(ctx context.Context, method, target string, body 
 	}
 	res, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, nil, report, fmt.Errorf("request GitHub resource: %w", err)
+		return nil, nil, report, fmt.Errorf("request GitHub resource: %w", forgehttp.TransportCause(err))
 	}
 	headers := res.Header.Clone()
 	report.RateLimitBucket = bucket
