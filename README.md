@@ -86,6 +86,10 @@ a URL or local storage. CORS is disabled unless exact origins are configured
 with `UATU_CORS_ORIGINS`. It is not a substitute for authentication. The API
 contract is documented in [OpenAPI](docs/openapi/v1.yaml).
 
+`GET /v1/persons` accepts `include=sources,project_count` to add each person's
+source coverage and all-time project count to the list. Older releases reject
+the parameter, so finish a rolling update before clients depend on it.
+
 `from` and `to` are required RFC3339 timestamps for activity, coverage and
 counts; activity uses the half-open range `[from,to)`, with a default page size
 of 100 and maximum 500. Requests require a bearer token:

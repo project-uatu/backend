@@ -490,25 +490,39 @@ func (s *Store) APIPersonByID(ctx context.Context, personID uuid.UUID) (APIPerso
 
 // PersonSourceCoverage returns bounded per-source coverage summaries.
 func (s *Store) PersonSourceCoverage(ctx context.Context, personID uuid.UUID) ([]APISourceCoverage, error) {
+	coverage, err := s.SourceCoverageByPerson(ctx, []uuid.UUID{personID})
+	if err != nil {
+		return nil, err
+	}
+	return coverage[personID], nil
+}
+
+// SourceCoverageByPerson returns per-source coverage summaries for several
+// people in one query. People without coverage have an empty slice.
+func (s *Store) SourceCoverageByPerson(ctx context.Context, personIDs []uuid.UUID) (map[uuid.UUID][]APISourceCoverage, error) {
+	coverage := make(map[uuid.UUID][]APISourceCoverage, len(personIDs))
+	for _, personID := range personIDs {
+		coverage[personID] = []APISourceCoverage{}
+	}
 	rows, err := s.db.Query(ctx, `
-		SELECT source_key,
+		SELECT person_id, source_key,
 		       CASE WHEN count(*) FILTER (WHERE status = 'gap') > 0 THEN 'partial' ELSE 'complete' END,
 		       min(range_start) FILTER (WHERE status = 'complete'),
 		       max(range_end) FILTER (WHERE status = 'complete'),
 		       count(*) FILTER (WHERE status = 'gap'),
 		       max(recorded_at)
 		FROM sync_coverage
-		WHERE person_id = $1
-		GROUP BY source_key
-		ORDER BY source_key`, personID)
+		WHERE person_id = ANY($1)
+		GROUP BY person_id, source_key
+		ORDER BY person_id, source_key`, personIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query API source coverage: %w", err)
 	}
 	defer rows.Close()
-	coverage := make([]APISourceCoverage, 0)
 	for rows.Next() {
+		var personID uuid.UUID
 		var item APISourceCoverage
-		if err := rows.Scan(&item.Source, &item.Status, &item.From, &item.To, &item.GapCount, &item.RecordedAt); err != nil {
+		if err := rows.Scan(&personID, &item.Source, &item.Status, &item.From, &item.To, &item.GapCount, &item.RecordedAt); err != nil {
 			return nil, fmt.Errorf("scan API source coverage: %w", err)
 		}
 		if item.From != nil {
@@ -518,12 +532,42 @@ func (s *Store) PersonSourceCoverage(ctx context.Context, personID uuid.UUID) ([
 			*item.To = item.To.UTC()
 		}
 		item.RecordedAt = item.RecordedAt.UTC()
-		coverage = append(coverage, item)
+		coverage[personID] = append(coverage[personID], item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate API source coverage: %w", err)
 	}
 	return coverage, nil
+}
+
+// ProjectCountByPerson returns the number of distinct projects recorded for
+// several people in one query. People without projects are absent from the map.
+func (s *Store) ProjectCountByPerson(ctx context.Context, personIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT ep.person_id, count(DISTINCT ne.project)
+		FROM event_people ep
+		JOIN normalized_events ne ON ne.id = ep.normalized_event_id
+		JOIN identity_assignments ia
+		  ON ia.claim_id = ep.identity_claim_id AND ia.person_id = ep.person_id
+		WHERE ep.person_id = ANY($1) AND ne.is_current AND ne.project <> ''
+		GROUP BY ep.person_id`, personIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query API project counts: %w", err)
+	}
+	defer rows.Close()
+	counts := make(map[uuid.UUID]int64, len(personIDs))
+	for rows.Next() {
+		var personID uuid.UUID
+		var count int64
+		if err := rows.Scan(&personID, &count); err != nil {
+			return nil, fmt.Errorf("scan API project count: %w", err)
+		}
+		counts[personID] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate API project counts: %w", err)
+	}
+	return counts, nil
 }
 
 // APIJobByID returns public status fields for one durable collection job.

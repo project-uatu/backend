@@ -21,6 +21,20 @@ paths:
           schema:
             type: string
             maxLength: 100
+        - name: include
+          in: query
+          description: >
+            Comma-separated optional fields to add to each person. Each value
+            may appear once.
+          style: form
+          explode: false
+          schema:
+            type: array
+            uniqueItems: true
+            minItems: 1
+            items:
+              type: string
+              enum: [sources, project_count]
         - $ref: "#/components/parameters/limit100"
         - $ref: "#/components/parameters/cursor"
       responses:
@@ -401,6 +415,20 @@ components:
         created_at:
           type: string
           format: date-time
+        sources:
+          description: >
+            Present only when requested. An empty array means that no coverage
+            is recorded, not that the person has no activity.
+          type: array
+          items:
+            $ref: "#/components/schemas/SourceCoverage"
+        project_count:
+          description: >
+            Present only when requested. Distinct project names over all
+            recorded history. The same name on two forges counts once.
+          type: integer
+          format: int64
+          minimum: 0
     CreatePerson:
       type: object
       additionalProperties: false

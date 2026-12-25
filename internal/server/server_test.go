@@ -42,6 +42,10 @@ type testStore struct {
 	to             time.Time
 	limit          int
 	calls          int
+	people         []store.APIPerson
+	sources        map[uuid.UUID][]store.APISourceCoverage
+	projectCounts  map[uuid.UUID]int64
+	fieldCalls     int
 }
 
 const testAPIKey = "01234567890123456789012345678901"
@@ -76,6 +80,27 @@ func (s *testStore) APIPersonByID(_ context.Context, personID uuid.UUID) (store.
 
 func (s *testStore) PersonSourceCoverage(context.Context, uuid.UUID) ([]store.APISourceCoverage, error) {
 	return nil, nil
+}
+
+func (s *testStore) ListAPIPersons(_ context.Context, _ string, _ uuid.UUID, limit int) ([]store.APIPerson, bool, error) {
+	s.limit = limit
+	return s.people, false, nil
+}
+
+func (s *testStore) SourceCoverageByPerson(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]store.APISourceCoverage, error) {
+	s.fieldCalls++
+	if len(ids) != len(s.people) {
+		return nil, errors.New("source coverage was not requested for the whole page")
+	}
+	return s.sources, s.err
+}
+
+func (s *testStore) ProjectCountByPerson(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]int64, error) {
+	s.fieldCalls++
+	if len(ids) != len(s.people) {
+		return nil, errors.New("project counts were not requested for the whole page")
+	}
+	return s.projectCounts, s.err
 }
 
 func (s *testStore) CreateOnboardedPerson(_ context.Context, forge store.ForgeInstance, displayName, _ string, _ []string) (store.Person, store.CollectionJob, error) {
@@ -675,6 +700,61 @@ func TestHandler_patchPersonValidatesLoginsForSelectedForge(t *testing.T) {
 			NewHandler(&testStore{}, testLogger(), testOptions()).ServeHTTP(res, req)
 			if res.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", res.Code, tt.wantStatus, res.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandler_listPersonsInclude(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	name := "Alex"
+	source := `{"source":"github_history","status":"partial","gap_count":2,"recorded_at":"2026-01-02T03:04:05Z"}`
+	alex := `{"id":"` + first.String() + `","display_name":"Alex","created_at":"2026-01-02T03:04:05Z"`
+	other := `{"id":"` + second.String() + `","created_at":"2026-01-02T03:04:05Z"`
+	tests := []struct {
+		name       string
+		query      string
+		people     int
+		err        error
+		status     int
+		data       string
+		fieldCalls int
+	}{
+		{name: "default is unchanged", people: 2, status: http.StatusOK, data: alex + `},` + other + `}`},
+		{name: "sources", query: "?include=sources", people: 2, status: http.StatusOK,
+			data: alex + `,"sources":[` + source + `]},` + other + `,"sources":[]}`, fieldCalls: 1},
+		{name: "project count", query: "?include=project_count", people: 2, status: http.StatusOK,
+			data: alex + `,"project_count":3},` + other + `,"project_count":0}`, fieldCalls: 1},
+		{name: "both", query: "?include=project_count,sources", people: 2, status: http.StatusOK,
+			data: alex + `,"sources":[` + source + `],"project_count":3},` + other + `,"sources":[],"project_count":0}`, fieldCalls: 2},
+		{name: "empty page", query: "?include=sources,project_count", status: http.StatusOK},
+		{name: "unknown field", query: "?include=emails", people: 2, status: http.StatusBadRequest},
+		{name: "empty value", query: "?include=", people: 2, status: http.StatusBadRequest},
+		{name: "empty item", query: "?include=sources,", people: 2, status: http.StatusBadRequest},
+		{name: "repeated item", query: "?include=sources,sources", people: 2, status: http.StatusBadRequest},
+		{name: "repeated parameter", query: "?include=sources&include=project_count", people: 2, status: http.StatusBadRequest},
+		{name: "store failure", query: "?include=sources", people: 2, err: errors.New("database failed"),
+			status: http.StatusInternalServerError, fieldCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &testStore{
+				err:           tt.err,
+				people:        []store.APIPerson{{ID: first, DisplayName: &name, CreatedAt: created}, {ID: second, CreatedAt: created}}[:tt.people],
+				sources:       map[uuid.UUID][]store.APISourceCoverage{first: {{Source: "github_history", Status: "partial", GapCount: 2, RecordedAt: created}}},
+				projectCounts: map[uuid.UUID]int64{first: 3},
+			}
+			path := "/v1/persons" + tt.query
+			res := serve(t, NewHandler(s, testLogger(), testOptions()), path)
+			if res.Code != tt.status {
+				t.Fatalf("GET %s status = %d, want %d: %s", path, res.Code, tt.status, res.Body)
+			}
+			if want := `{"data":[` + tt.data + `],"page":{"has_more":false}}` + "\n"; tt.status == http.StatusOK && res.Body.String() != want {
+				t.Errorf("GET %s body = %s, want %s", path, res.Body, want)
+			}
+			if s.fieldCalls != tt.fieldCalls {
+				t.Errorf("GET %s field queries = %d, want %d", path, s.fieldCalls, tt.fieldCalls)
 			}
 		})
 	}
