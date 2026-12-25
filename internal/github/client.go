@@ -5,7 +5,8 @@ package github
 
 import (
 	"net/http"
-	"time"
+
+	"github.com/project-uatu/backend/internal/forgehttp"
 )
 
 const responseLimit = 4 << 20
@@ -20,11 +21,8 @@ type Client struct {
 // NewClient creates a GitHub client. A nil HTTP client uses a 30-second
 // timeout.
 func NewClient(token string, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
-	}
 	return &Client{
-		httpClient: httpClient,
+		httpClient: forgehttp.WithRedirectPolicy(httpClient),
 		baseURL:    "https://api.github.com",
 		token:      token,
 	}

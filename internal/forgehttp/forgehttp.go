@@ -7,6 +7,7 @@ package forgehttp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -57,11 +58,39 @@ type Client struct {
 
 // New creates a client. A nil HTTP client uses a 30-second timeout.
 func New(options Options) *Client {
-	httpClient := options.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+	return &Client{
+		baseURL: strings.TrimSuffix(options.BaseURL, "/"), token: options.Token,
+		http: WithRedirectPolicy(options.HTTPClient),
 	}
-	return &Client{baseURL: strings.TrimSuffix(options.BaseURL, "/"), token: options.Token, http: httpClient}
+}
+
+// WithRedirectPolicy returns a copy of client that follows redirects only
+// within the original host and never from https to http, so a forge credential
+// is not sent anywhere else. A nil client uses a 30-second timeout. A client
+// that already has a redirect policy keeps it.
+func WithRedirectPolicy(client *http.Client) *http.Client {
+	if client == nil {
+		return &http.Client{Timeout: 30 * time.Second, CheckRedirect: checkRedirect}
+	}
+	if client.CheckRedirect != nil {
+		return client
+	}
+	restricted := *client
+	restricted.CheckRedirect = checkRedirect
+	return &restricted
+}
+
+// checkRedirect stops at a redirect that leaves the original host or
+// downgrades the scheme, returning that response instead of following it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	origin := via[0].URL
+	if req.URL.Host != origin.Host || (origin.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // BaseURL returns the API root without a trailing slash.
@@ -97,7 +126,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, bucket 
 		if ctx.Err() != nil {
 			return nil, report, ctx.Err()
 		}
-		return nil, report, fmt.Errorf("request forge resource: %w", urlCause(err))
+		return nil, report, fmt.Errorf("request forge resource: %w", TransportCause(err))
 	}
 	ParseRateLimit(res.Header, time.Now().UTC(), &report)
 	body, readErr := io.ReadAll(io.LimitReader(res.Body, MaxBody+1))
@@ -117,9 +146,12 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, bucket 
 	return &Response{Body: body, Header: res.Header}, report, nil
 }
 
-func urlCause(err error) error {
-	if ue, ok := err.(*url.Error); ok {
-		return ue.Err
+// TransportCause returns the cause of a failed request without the request
+// URL, whose path and query can identify a person.
+func TransportCause(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
 	}
 	return err
 }

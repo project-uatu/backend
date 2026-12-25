@@ -122,3 +122,69 @@ func TestHasNextPage(t *testing.T) {
 		t.Error("HasNextPage without rel=next = true")
 	}
 }
+
+func TestClient_getFollowsRedirectsOnlyWithinTheForgeHost(t *testing.T) {
+	var otherRequests int
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		otherRequests++
+	}))
+	defer other.Close()
+	var movedAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
+		case "/moved":
+			movedAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/away":
+			http.Redirect(w, r, other.URL+"/capture", http.StatusFound)
+		}
+	}))
+	defer server.Close()
+	client := New(Options{BaseURL: server.URL, Token: "tok", HTTPClient: server.Client()})
+
+	res, _, err := client.Get(t.Context(), "/same", nil, "b")
+	if err != nil || string(res.Body) != `{"ok":true}` || movedAuth != "Bearer tok" {
+		t.Errorf("same-host redirect = %v, %v, Authorization %q; want followed with the token", res, err, movedAuth)
+	}
+
+	_, _, err = client.Get(t.Context(), "/away", nil, "b")
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusFound {
+		t.Errorf("cross-host redirect error = %v, want 302 StatusError", err)
+	}
+	if otherRequests != 0 {
+		t.Errorf("requests to the other host = %d, want 0", otherRequests)
+	}
+}
+
+func TestWithRedirectPolicy_keepsCallerPolicyAndSettings(t *testing.T) {
+	policy := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	custom := &http.Client{CheckRedirect: policy}
+	if got := WithRedirectPolicy(custom); got != custom {
+		t.Error("WithRedirectPolicy replaced a client that already has a redirect policy")
+	}
+	plain := &http.Client{Timeout: time.Minute}
+	got := WithRedirectPolicy(plain)
+	if got == plain || got.CheckRedirect == nil || got.Timeout != time.Minute || plain.CheckRedirect != nil {
+		t.Errorf("WithRedirectPolicy(plain) = %+v, want a restricted copy that leaves the caller's client unchanged", got)
+	}
+	if got := WithRedirectPolicy(nil); got.CheckRedirect == nil || got.Timeout != 30*time.Second {
+		t.Errorf("WithRedirectPolicy(nil) = %+v, want a restricted client with a 30-second timeout", got)
+	}
+}
+
+func TestClient_getTransportErrorOmitsRequestURL(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	baseURL := server.URL
+	server.Close()
+	client := New(Options{BaseURL: baseURL})
+	_, _, err := client.Get(t.Context(), "/users/private-login", url.Values{"q": {"author:private-login"}}, "b")
+	if err == nil {
+		t.Fatal("Get against a closed server succeeded, want a transport error")
+	}
+	if strings.Contains(err.Error(), "private-login") {
+		t.Errorf("transport error leaks the request URL: %v", err)
+	}
+}
