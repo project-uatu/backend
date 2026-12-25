@@ -237,6 +237,8 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			Cursor: claim.Cursor, PageSize: r.options.PageSize,
 			AccountNodeID: claim.AccountNodeID, CurrentLogin: claim.CurrentAccountLogin,
 			KnownRepositories: claim.KnownRepositories, CursorFailures: claim.CursorFailures,
+			CursorFailedFetches: claim.CursorFailedFetches,
+			LastAttempt:         claim.Attempts >= claim.MaxAttempts,
 		}
 		pageVersion := r.pageVersion(connector)
 		bucket := connector.QuotaBucket()
@@ -376,7 +378,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			return nil
 		}
 		claim.Cursor = page.NextCursor
-		claim.CursorFailures = 0
+		claim.CursorFailures, claim.CursorFailedFetches = 0, 0
 	}
 }
 

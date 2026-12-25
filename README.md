@@ -195,14 +195,16 @@ is retried twice and checked again before it becomes a coverage gap. If the
 check fails, the forge is treated as down: the job retries as before and no gap
 is written. This only covers outages the repository endpoint shows; if commit
 listings alone fail for every repository, gaps are written. A repository that
-has been removed in the meantime is skipped like any other unavailable one.
-All of these requests count against `UATU_COMMIT_MAX_PAGES`, and each retry
-uses one of the job's attempts, so one repository that fails everywhere can use
-up to eight of the default ten.
+has been removed, made private or turned into a fork in the meantime is skipped
+like any other unavailable one. All of these requests, and any other failed
+request for the repository, count against `UATU_COMMIT_MAX_PAGES`. Each retry
+uses one of the job's attempts. On its last attempt a job no longer retries a
+failing listing: it goes straight to the repository check, so such failures
+cannot fail the job, but ranges may then become gaps without a retry.
 
 Whenever a scan skips or narrows a repository, the worker logs the repository,
 HTTP status and date range at warning level, so restrict access to worker logs
-accordingly. Migration `012` adds the per-cursor failure count this relies on.
+accordingly. Migration `012` adds the per-cursor failure counts this relies on.
 A collector from an earlier release rejects the cursor of a narrowed repository
 and retries the job, so replace all collectors promptly when upgrading.
 

@@ -70,23 +70,31 @@ func TestCursor_ListingFailed(t *testing.T) {
 	long := []Range{{From: from, To: from.AddDate(1, 0, 0)}}
 	short := []Range{{From: from, To: from.AddDate(0, 0, 20)}}
 	tests := []struct {
-		name       string
-		cursor     Cursor
-		failures   int
-		paused     bool
-		wantRetry  bool
-		wantProbe  bool
-		wantPages  int
-		wantRanges int
+		name          string
+		cursor        Cursor
+		failures      int
+		failedFetches int // includes failures for other reasons
+		lastAttempt   bool
+		paused        bool
+		wantRetry     bool
+		wantProbe     bool
+		wantPages     int
+		wantRanges    int
 	}{
 		{name: "first failures retry", failures: FailureRetries - 1, wantRetry: true},
-		{name: "repeated failure schedules a repository check", failures: FailureRetries, wantProbe: true, wantPages: 3},
+		{name: "repeated failure schedules a repository check", failures: FailureRetries, failedFetches: FailureRetries,
+			wantProbe: true, wantPages: 3},
+		{name: "failures for other reasons count against the page budget", failures: FailureRetries, failedFetches: 5,
+			wantProbe: true, wantPages: 6},
+		{name: "last attempt goes to the check instead of failing the job", lastAttempt: true, wantProbe: true, wantPages: 1},
+		{name: "last attempt checks a short range without retries", cursor: Cursor{Ranges: short}, lastAttempt: true,
+			wantProbe: true, wantPages: 1, wantRanges: 1},
 		{name: "requested pause always retries", failures: FailureRetries, paused: true, wantRetry: true},
 		{name: "long degraded range is halved at once", cursor: Cursor{Ranges: long, Pages: 4}, wantPages: 5, wantRanges: 2},
 		{name: "short degraded range retries first", cursor: Cursor{Ranges: short}, failures: FailureRetries - 1,
 			wantRetry: true, wantRanges: 1},
 		{name: "short degraded range is checked before its gap", cursor: Cursor{Ranges: short}, failures: FailureRetries,
-			wantProbe: true, wantPages: 3, wantRanges: 1},
+			failedFetches: FailureRetries, wantProbe: true, wantPages: 3, wantRanges: 1},
 		{name: "page budget is checked before its gap", cursor: Cursor{Ranges: long, Pages: 9}, wantProbe: true,
 			wantPages: 10, wantRanges: 1},
 	}
@@ -100,7 +108,8 @@ func TestCursor_ListingFailed(t *testing.T) {
 			cursor := tt.cursor
 			cursor.Page = 2
 			request := event.PageRequest{
-				CursorFailures: tt.failures, Window: event.Window{From: from, To: from.AddDate(1, 0, 0)},
+				CursorFailures: tt.failures, CursorFailedFetches: tt.failedFetches, LastAttempt: tt.lastAttempt,
+				Window: event.Window{From: from, To: from.AddDate(1, 0, 0)},
 			}
 			outcome, err := cursor.ListingFailed(request, time.Time{}, 10, &report, 502)
 			if err != nil {
@@ -143,6 +152,8 @@ func TestCursor_ProbeResult(t *testing.T) {
 			err: errors.New("forge returned HTTP 502"), maxPages: 10, want: FailureOutcome{Retry: true}},
 		{name: "transport failure retries without a gap", cursor: Cursor{Page: 1, Probe: 500},
 			err: errors.New("connection reset"), maxPages: 10, want: FailureOutcome{Retry: true}},
+		{name: "repository that stopped being public is skipped", cursor: Cursor{Page: 1, Probe: 500},
+			err: ErrRepositoryChanged, maxPages: 10, want: FailureOutcome{Unavailable: true}},
 		{name: "removed repository is skipped", cursor: Cursor{Page: 1, Probe: 500}, status: 404,
 			err: errors.New("forge returned HTTP 404"), maxPages: 10, want: FailureOutcome{Unavailable: true}},
 	}

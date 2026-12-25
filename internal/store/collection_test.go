@@ -157,7 +157,8 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 	for _, step := range []struct {
 		serverFailure bool
 		want          int
-	}{{true, 1}, {true, 2}, {false, 0}} {
+		wantFetches   int
+	}{{true, 1, 1}, {true, 2, 2}, {false, 0, 3}} {
 		if step.want == 1 && claim.CursorFailures != 0 {
 			t.Errorf("cursor failures after the cursor advanced = %d, want 0", claim.CursorFailures)
 		}
@@ -169,9 +170,9 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("ClaimCollectionJob(after retry) = found %t, err %v; want true, nil", found, err)
 		}
-		if claim.CursorFailures != step.want {
-			t.Errorf("cursor failures after retry (server failure %t) = %d, want %d",
-				step.serverFailure, claim.CursorFailures, step.want)
+		if claim.CursorFailures != step.want || claim.CursorFailedFetches != step.wantFetches {
+			t.Errorf("after retry (server failure %t): cursor failures = %d, failed fetches = %d; want %d and %d",
+				step.serverFailure, claim.CursorFailures, claim.CursorFailedFetches, step.want, step.wantFetches)
 		}
 	}
 	if done, err := s.PersistCollectionPage(ctx, claim, event.Page{Done: true},

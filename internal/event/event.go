@@ -55,6 +55,11 @@ type PageRequest struct {
 	// CursorFailures counts consecutive fetches at Cursor that failed with a
 	// forge-side error on a commit listing.
 	CursorFailures int
+	// CursorFailedFetches counts all failed fetches at Cursor, whatever the
+	// cause, so connectors can charge them to a request budget.
+	CursorFailedFetches int
+	// LastAttempt reports that the job fails if this fetch returns an error.
+	LastAttempt bool
 }
 
 // RawEvent is a source record before normalization.

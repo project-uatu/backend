@@ -130,7 +130,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		// An earlier listing failed. Check the repository itself, as a page of
 		// its own, before that failure may narrow the range or become a gap.
 		listingStatus, window := cursor.Probe, cursor.Window(request)
-		probeStatus, probeErr := c.probeRepository(ctx, repository, &report)
+		probeStatus, probeErr := c.probeRepository(ctx, repository, cursor.RepositoryID, &report)
 		outcome, err := cursor.ProbeResult(request, floorDate, c.maxPages, probeStatus, probeErr)
 		if err != nil {
 			return event.Page{}, report, err
@@ -193,7 +193,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			events = append(events, raw)
 		}
 	}
-	cursor.Pages += 1 + request.CursorFailures
+	cursor.Pages += 1 + request.CursorFailedFetches
 	nextPage := strings.TrimSpace(response.Header.Get("X-Next-Page"))
 	hasNext := nextPage != ""
 	if hasNext {
@@ -351,15 +351,34 @@ func finishGitLabCommitPage(
 
 // probeRepository requests the repository itself. It tells a failure of one
 // repository's commit listing from a forge outage, during which the
-// repository fails as well.
-func (c *CommitConnector) probeRepository(ctx context.Context, repository string, report *event.FetchReport) (int, error) {
-	_, upstream, err := c.client.Get(ctx, "/projects/"+url.PathEscape(repository), nil, quotaBucket)
+// repository fails as well, and confirms that the repository is still the
+// public, non-fork repository that was verified.
+func (c *CommitConnector) probeRepository(
+	ctx context.Context, repository string, repositoryID int64, report *event.FetchReport,
+) (int, error) {
+	response, upstream, err := c.client.Get(ctx, "/projects/"+url.PathEscape(repository), nil, quotaBucket)
 	mergeReport(report, upstream)
 	var statusErr *forgehttp.StatusError
 	if errors.As(err, &statusErr) {
 		return statusErr.StatusCode, err
 	}
-	return 0, err
+	if err != nil {
+		return 0, err
+	}
+	var project struct {
+		ID         int64     `json:"id"`
+		Path       string    `json:"path_with_namespace"`
+		Visibility string    `json:"visibility"`
+		ForkedFrom *struct{} `json:"forked_from_project"`
+	}
+	if err := json.Unmarshal(response.Body, &project); err != nil {
+		return 0, fmt.Errorf("decode GitLab project: %w", err)
+	}
+	if project.ID != repositoryID || project.Path != repository || project.Visibility != "public" ||
+		project.ForkedFrom != nil {
+		return 0, commit.ErrRepositoryChanged
+	}
+	return 0, nil
 }
 
 // finishFailure applies the outcome of a failed commit listing, or of the

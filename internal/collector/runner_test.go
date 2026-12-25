@@ -303,7 +303,7 @@ func TestRunner_RunOnce_passesCursorFailuresAndLogsSkippedRepositories(t *testin
 		CollectionJob: store.CollectionJob{
 			ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: instanceID, SourceKey: "test",
 			ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
-			Cursor: "stuck", CursorFailures: 2,
+			Cursor: "stuck", CursorFailures: 2, CursorFailedFetches: 3, Attempts: 10, MaxAttempts: 10,
 		},
 		Token: uuid.New(), SyncRunID: uuid.New(),
 	}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
@@ -328,8 +328,11 @@ func TestRunner_RunOnce_passesCursorFailuresAndLogsSkippedRepositories(t *testin
 	if worked, err := runner.RunOnce(t.Context()); err != nil || !worked {
 		t.Fatalf("RunOnce() = %t, %v; want true, nil", worked, err)
 	}
-	if len(connector.requests) != 2 || connector.requests[0].CursorFailures != 2 || connector.requests[1].CursorFailures != 0 {
-		t.Errorf("connector requests = %+v, want 2 failures at the claimed cursor and none after it advanced", connector.requests)
+	if len(connector.requests) != 2 || connector.requests[0].CursorFailures != 2 ||
+		connector.requests[0].CursorFailedFetches != 3 || !connector.requests[0].LastAttempt ||
+		connector.requests[1].CursorFailures != 0 || connector.requests[1].CursorFailedFetches != 0 {
+		t.Errorf("connector requests = %+v, want the claim's failure counts on its last attempt and none after the cursor advanced",
+			connector.requests)
 	}
 	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "repository=org/failing") ||
 		!strings.Contains(got, "http_status=500") {

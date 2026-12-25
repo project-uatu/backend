@@ -98,6 +98,10 @@ type FailureOutcome struct {
 	Action string
 }
 
+// ErrRepositoryChanged is returned by a repository check that got an answer
+// which no longer describes the public, non-fork repository that was verified.
+var ErrRepositoryChanged = errors.New("repository is no longer a public source repository")
+
 // Unavailable reports whether a status means the forge refuses to serve a
 // repository, as opposed to failing.
 func Unavailable(status int) bool {
@@ -106,7 +110,8 @@ func Unavailable(status int) bool {
 }
 
 // ListingFailed reacts to a server failure with the given status on the
-// current commit listing. The first failures at a cursor are retried. After
+// current commit listing. The first failures at a cursor are retried, unless
+// the job is on its last attempt. After
 // that a long range of a degraded repository is halved at once; anything that
 // could end in a gap first schedules a check of the repository itself as the
 // next page, so that the check gets its own quota reservation.
@@ -119,10 +124,12 @@ func (c *Cursor) ListingFailed(
 		return FailureOutcome{Retry: true}, nil
 	}
 	short := c.Degraded() && c.Ranges[0].To.Sub(c.Ranges[0].From) <= narrowestRange
-	if (!c.Degraded() || short) && request.CursorFailures < FailureRetries {
+	// A retry on the job's last attempt would fail the job and leave the
+	// repositories after this one unscanned, so go on to the check instead.
+	if (!c.Degraded() || short) && request.CursorFailures < FailureRetries && !request.LastAttempt {
 		return FailureOutcome{Retry: true}, nil
 	}
-	c.Pages += 1 + request.CursorFailures
+	c.Pages += 1 + request.CursorFailedFetches
 	if !c.Degraded() || short || c.Pages >= maxPages {
 		c.Probe = status
 		return FailureOutcome{}, nil
@@ -142,7 +149,7 @@ func (c *Cursor) ProbeResult(
 		c.Probe = 0
 		c.Pages++
 		return c.narrowAfterFailure(request, floor, maxPages)
-	case Unavailable(status):
+	case Unavailable(status), errors.Is(probeErr, ErrRepositoryChanged):
 		return FailureOutcome{Unavailable: true}, nil
 	default:
 		return FailureOutcome{Retry: true}, nil

@@ -25,24 +25,31 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 		outageStatus   int           // status of the repository during the outage; default 502
 		retryAfter     bool          // the failing listing asks for a pause
 		wantProbes     int
-		maxRetries     int // retries the job has left for server failures
+		becomesPrivate bool // the repository turns private after verification
+		windowDays     int  // length of the scan window; default one year
+		maxRetries     int  // retries the job has left for server failures
 		wantErr        bool
 		wantBadCommits int
 		wantGap        string
 	}{
-		{name: "retries before narrowing", maxRetries: commit.FailureRetries - 1, wantErr: true},
-		{name: "forge outage writes no gap", outage: true, maxRetries: 20,
+		{name: "last attempt narrows instead of failing the job", maxRetries: commit.FailureRetries - 1,
+			wantGap: commit.ServerFailureGapReason},
+		{name: "forge outage writes no gap", outage: true, maxRetries: 9,
 			wantErr: true, wantProbes: 1},
 		{name: "requested pause is honoured without a probe", retryAfter: true,
 			maxRetries: 5, wantErr: true},
 		{name: "repository removed while its listing fails", outage: true, outageStatus: http.StatusNotFound,
-			maxRetries: 20, wantGap: "repository is unavailable, not public, or a fork"},
+			maxRetries: 9, wantGap: "repository is unavailable, not public, or a fork"},
+		{name: "repository made private while its listing fails", becomesPrivate: true,
+			maxRetries: 9, wantGap: "repository is unavailable, not public, or a fork"},
+		{name: "hundred-day window leaves the job an attempt", windowDays: 100, maxRetries: 9,
+			wantGap: commit.ServerFailureGapReason},
 		{name: "forge outage during narrowing writes no gap", outage: true, outageAfter: 2,
-			maxRetries: 20, wantErr: true, wantProbes: 2},
-		{name: "always failing repository does not block the next", maxRetries: 20,
+			maxRetries: 9, wantErr: true, wantProbes: 2},
+		{name: "always failing repository does not block the next", maxRetries: 9,
 			wantGap: commit.ServerFailureGapReason},
 		{name: "shorter ranges are read", failLongerThan: 100 * 24 * time.Hour,
-			maxRetries: 20, wantBadCommits: 4},
+			maxRetries: 9, wantBadCommits: 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,6 +69,10 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 					metadataRequests++
 					if tt.outage && metadataRequests > max(tt.outageAfter, 1) {
 						http.Error(w, "{}", cmp.Or(tt.outageStatus, http.StatusBadGateway))
+						return
+					}
+					if tt.becomesPrivate && metadataRequests > 1 {
+						_, _ = w.Write([]byte(`{"id":7,"full_name":"bad/repo","private":true}`))
 						return
 					}
 					_, _ = w.Write([]byte(`{"id":7,"full_name":"bad/repo","private":false}`))
@@ -101,15 +112,19 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 					To:   time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
 				},
 			}
+			if tt.windowDays != 0 {
+				request.Window.To = request.Window.From.AddDate(0, 0, tt.windowDays)
+			}
 			var events []event.RawEvent
 			var gaps []event.Gap
 			var skips []event.RepositorySkip
 			var fetchErr error
-			var fetches, failures, retries int
+			var fetches, failures, failedFetches, retries int
 			for range 200 {
 				// Like the runner: a server failure is retried at the same cursor
 				// and counted; the count lapses once a page succeeds.
-				request.CursorFailures = failures
+				request.CursorFailures, request.CursorFailedFetches = failures, failedFetches
+				request.LastAttempt = retries == tt.maxRetries
 				fetches++
 				page, report, err := connector.FetchPage(t.Context(), request)
 				gaps = append(gaps, report.Gaps...)
@@ -120,9 +135,10 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 					}
 					retries++
 					failures++
+					failedFetches++
 					continue
 				}
-				failures = 0
+				failures, failedFetches = 0, 0
 				events = append(events, page.Events...)
 				if page.Done {
 					break
@@ -144,6 +160,9 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 			}
 			if fetchErr != nil {
 				t.Fatalf("FetchPage() error = %v", fetchErr)
+			}
+			if want := min(tt.maxRetries, commit.FailureRetries); retries < want {
+				t.Errorf("retries = %d, want at least %d before the repository is narrowed or skipped", retries, want)
 			}
 			var bad, good int
 			for _, raw := range events {
@@ -169,11 +188,12 @@ func TestCommitConnector_persistentServerFailures(t *testing.T) {
 			if tt.wantGap != "" && !found {
 				t.Errorf("gaps = %+v, want one with reason %q", gaps, tt.wantGap)
 			}
-			if len(skips) == 0 || skips[0].Repository != "bad/repo" || skips[0].Status != cmp.Or(tt.outageStatus, http.StatusInternalServerError) {
-				t.Errorf("skips = %+v, want the failing repository and status for the operator log", skips)
+			wantStatus := cmp.Or(tt.outageStatus, http.StatusInternalServerError)
+			if tt.becomesPrivate {
+				wantStatus = 0 // the repository answered, so there is no failing status to log
 			}
-			if retries > 8 {
-				t.Errorf("retries = %d, want one failing repository to leave attempts for the rest of the job", retries)
+			if len(skips) == 0 || skips[0].Repository != "bad/repo" || skips[0].Status != wantStatus {
+				t.Errorf("skips = %+v, want the failing repository and status for the operator log", skips)
 			}
 			if strings.Contains(request.Cursor, "bad/repo") {
 				t.Errorf("cursor %s names the repository", request.Cursor)

@@ -121,7 +121,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		// An earlier listing failed. Check the repository itself, as a page of
 		// its own, before that failure may narrow the range or become a gap.
 		listingStatus, window := cursor.Probe, cursor.Window(request)
-		probeStatus, probeErr := c.probeRepository(ctx, owner, name, &report)
+		probeStatus, probeErr := c.probeRepository(ctx, repository, cursor.RepositoryID, &report)
 		outcome, err := cursor.ProbeResult(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, probeStatus, probeErr)
 		if err != nil {
 			return event.Page{}, report, err
@@ -184,7 +184,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			events = append(events, raw)
 		}
 	}
-	cursor.Pages += 1 + request.CursorFailures
+	cursor.Pages += 1 + request.CursorFailedFetches
 	hasNext := strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Hasmore")), "true")
 	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -340,16 +340,35 @@ func finishForgejoCommitPage(
 
 // probeRepository requests the repository itself. It tells a failure of one
 // repository's commit listing from a forge outage, during which the
-// repository fails as well.
-func (c *CommitConnector) probeRepository(ctx context.Context, owner, name string, report *event.FetchReport) (int, error) {
+// repository fails as well, and confirms that the repository is still the
+// public, non-fork repository that was verified.
+func (c *CommitConnector) probeRepository(
+	ctx context.Context, repository string, repositoryID int64, report *event.FetchReport,
+) (int, error) {
+	owner, name, _ := strings.Cut(repository, "/")
 	path := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(name))
-	_, upstream, err := c.client.Get(ctx, path, nil, quotaBucket)
+	response, upstream, err := c.client.Get(ctx, path, nil, quotaBucket)
 	mergeReport(report, upstream)
 	var statusErr *forgehttp.StatusError
 	if errors.As(err, &statusErr) {
 		return statusErr.StatusCode, err
 	}
-	return 0, err
+	if err != nil {
+		return 0, err
+	}
+	var repo struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+		Private  bool   `json:"private"`
+		Fork     bool   `json:"fork"`
+	}
+	if err := json.Unmarshal(response.Body, &repo); err != nil {
+		return 0, fmt.Errorf("decode Codeberg repository: %w", err)
+	}
+	if repo.ID != repositoryID || repo.Private || repo.Fork || repo.FullName != repository {
+		return 0, commit.ErrRepositoryChanged
+	}
+	return 0, nil
 }
 
 // finishFailure applies the outcome of a failed commit listing, or of the

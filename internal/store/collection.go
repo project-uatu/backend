@@ -44,8 +44,10 @@ type CollectionJob struct {
 	MaxAttempts     int
 	// CursorFailures counts consecutive commit-listing server failures at Cursor.
 	CursorFailures int
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// CursorFailedFetches counts all failed fetches at Cursor.
+	CursorFailedFetches int
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // CollectionJobInput describes collection work to enqueue.
@@ -586,7 +588,8 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 	err = tx.QueryRow(ctx, `
 		SELECT id, person_id, forge_instance_id, source_key, scan_mode, onboarding_login,
 		       window_start, window_end, cursor, due_at, attempts, max_attempts, sync_run_id,
-		       CASE WHEN cursor_failures_at = md5(cursor) THEN cursor_failures ELSE 0 END
+		       CASE WHEN cursor_failures_at = md5(cursor) THEN cursor_failures ELSE 0 END,
+		       CASE WHEN cursor_failures_at = md5(cursor) THEN cursor_failed_fetches ELSE 0 END
 		FROM jobs
 		WHERE ((status = 'queued' AND GREATEST(due_at, COALESCE(retry_at, due_at),
 		                                       COALESCE(rate_limit_reset_at, due_at)) <= now()
@@ -598,7 +601,7 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 		LIMIT 1
 		FOR UPDATE SKIP LOCKED`, append([]string{}, sources...)).Scan(&job.ID, &job.PersonID, &job.ForgeInstanceID, &job.SourceKey,
 		&job.ScanMode, &job.OnboardingLogin, &windowStart, &job.Window.To, &job.Cursor, &job.DueAt,
-		&job.Attempts, &job.MaxAttempts, &oldRunID, &job.CursorFailures)
+		&job.Attempts, &job.MaxAttempts, &oldRunID, &job.CursorFailures, &job.CursorFailedFetches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := tx.Commit(ctx); err != nil {
 			return JobClaim{}, false, fmt.Errorf("commit empty collection claim: %w", err)
@@ -1077,6 +1080,10 @@ func (s *Store) RetryCollectionJob(
 		    cursor_failures = CASE
 		        WHEN NOT $6 THEN 0
 		        WHEN cursor_failures_at = md5(cursor) THEN cursor_failures + 1
+		        ELSE 1
+		    END,
+		    cursor_failed_fetches = CASE
+		        WHEN cursor_failures_at = md5(cursor) THEN cursor_failed_fetches + 1
 		        ELSE 1
 		    END,
 		    cursor_failures_at = md5(cursor), updated_at = now()
