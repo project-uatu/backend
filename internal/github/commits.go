@@ -392,6 +392,9 @@ func (c *CommitConnector) probeRepository(
 	if err := json.Unmarshal(body, &metadata); err != nil {
 		return 0, fmt.Errorf("decode GitHub repository: %w", err)
 	}
+	if metadata.ID <= 0 || metadata.FullName == "" || metadata.Visibility == "" {
+		return 0, errors.New("decode GitHub repository: incomplete metadata")
+	}
 	if metadata.ID != repositoryID || metadata.Private || metadata.Fork ||
 		metadata.Visibility != "public" || metadata.FullName != repository {
 		return 0, commit.ErrRepositoryChanged
