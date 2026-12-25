@@ -83,11 +83,15 @@ reported as `0`.
 | `forge` | Forge hostname, as in the project list |
 | `display_name` | The person's display name; omitted when empty |
 | `scan_mode` | `backfill` or `incremental` |
-| `waiting_for` | `retry` or `rate_limit`, only for a queued job that cannot run yet |
-| `next_attempt_at` | When that job can run again; present with `waiting_for` |
+| `next_attempt_at` | When a queued job can run again; present only while that time is in the future |
+| `waiting_for` | `retry` or `rate_limit`; present with `next_attempt_at` when the reason is known |
 | `progress` | See below; omitted when the collector has not reported any |
 
-A queued job without `waiting_for` is due and waiting for a collector.
+A queued job without `next_attempt_at` is due and waiting for a collector.
+`next_attempt_at` comes from the times the collector already uses to claim
+jobs, so it is correct for every job. `waiting_for` can be missing next to it
+when the reason is not known, for example for a job released by a collector
+from an earlier release.
 
 `last_error`, cursors, lease details and repository names are never returned.
 A failed job therefore shows that it failed and when, not why.
@@ -105,17 +109,28 @@ job in the transaction that saves the page.
   repositories selected for the scan. History scans report a stage only.
 - Progress describes the current attempt's position, not the amount of data. A
   finished job keeps its last progress.
+- Progress is stored with a hash of the cursor it belongs to, as the failure
+  counts of ADR 0015 are. The API reports it only while that hash matches the
+  job's cursor, so progress is never shown for a position it does not describe.
 
 ### Waiting reason
 
-Add `jobs.wait_reason`. The collector sets it to `retry` when it releases a job
-after a failed fetch, and to `rate_limit` when it defers a job because a quota
-is empty or the forge asked for a pause. Claiming the job clears it.
+Add `jobs.wait_reason` and `jobs.wait_until`. When the collector returns a job
+to the queue it stores the reason and the time the job can run again:
+
+- `rate_limit` when it defers a job because a quota is empty, and when a failed
+  fetch is held back until the forge's rate limit resets or its requested pause
+  ends. This takes precedence over `retry`.
+- `retry` for every other failed fetch.
+
+The API reports the reason only while `wait_until` equals the job's current
+claim time. A reason left behind by an earlier wait is therefore never shown
+for a later one.
 
 ### Storage and performance
 
-- Add `jobs.progress_stage`, `jobs.progress_completed`, `jobs.progress_total`
-  and `jobs.wait_reason`.
+- Add `jobs.progress_stage`, `jobs.progress_completed`, `jobs.progress_total`,
+  `jobs.progress_at`, `jobs.wait_reason` and `jobs.wait_until`.
 - Add an index on `(person_id, forge_instance_id, source_key, created_at DESC)`
   so the latest job of each source is found without reading older jobs.
 - Measure with synthetic data: 500 people, six sources each and 200 finished
@@ -141,10 +156,11 @@ is empty or the forge asked for a pause. Claiming the job clears it.
 - Connectors get a new, optional part in their page report. Connectors that
   report nothing keep working and their jobs have no `progress`.
 - During a rolling update, a collector from the previous release writes no
-  progress and no waiting reason. Its jobs show a status only, and a job it
-  released shows as queued without `waiting_for` until its time has passed.
+  progress and no waiting reason. A job it advances shows no `progress`, and a
+  job it releases shows `next_attempt_at` without `waiting_for`. Progress and
+  reasons stored earlier by a current collector are not shown for such jobs.
 - Jobs finished before the upgrade have no progress.
-- Schema: four columns and one index on `jobs`. No data is rewritten.
+- Schema: six columns and one index on `jobs`. No data is rewritten.
 - The response exposes how many repositories a commit scan selected. It does
   not name them.
 
@@ -162,6 +178,9 @@ is empty or the forge asked for a pause. Claiming the job clears it.
 - `updated_at` advances with every saved page.
 - The response never contains a cursor, `last_error` or a repository name,
   including for jobs whose cursor holds repository names.
+- A failed fetch that waits for a rate limit reports `rate_limit`.
+- A job advanced or released by a collector that does not write the new
+  columns shows no stale progress or waiting reason.
 - Only the latest job per person, forge and source is listed; totals match the
   unfiltered list.
 - Invalid parameters, an unknown person, missing credentials, cursor reuse with
