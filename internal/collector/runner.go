@@ -30,7 +30,7 @@ type durableWork interface {
 	RenewCollectionLease(context.Context, store.JobClaim, time.Duration) error
 	PersistCollectionPage(context.Context, store.JobClaim, event.Page, event.FetchReport, bool, int, uuid.UUID) (bool, error)
 	DeferCollectionJob(context.Context, store.JobClaim, time.Time) error
-	RetryCollectionJob(context.Context, store.JobClaim, error, time.Time) error
+	RetryCollectionJob(context.Context, store.JobClaim, error, time.Time, bool) error
 	FailCollectionJob(context.Context, store.JobClaim, string) error
 	ReleaseCollectionJob(context.Context, store.JobClaim) error
 	ClaimNormalizationJob(context.Context, string, int, time.Duration) (store.NormalizationClaim, bool, error)
@@ -236,7 +236,9 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			IdentityKeys: claim.IdentityKeys, OnboardingLogin: claim.OnboardingLogin, Window: claim.Window,
 			Cursor: claim.Cursor, PageSize: r.options.PageSize,
 			AccountNodeID: claim.AccountNodeID, CurrentLogin: claim.CurrentAccountLogin,
-			KnownRepositories: claim.KnownRepositories,
+			KnownRepositories: claim.KnownRepositories, CursorFailures: claim.CursorFailures,
+			CursorFailedFetches: claim.CursorFailedFetches,
+			LastAttempt:         claim.Attempts >= claim.MaxAttempts,
 		}
 		pageVersion := r.pageVersion(connector)
 		bucket := connector.QuotaBucket()
@@ -266,6 +268,14 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 		page, report, fetchErr := r.fetchPage(ctx, connector, request, claim)
 		if fetchErr == nil && page.ResolvedAccount != nil && claim.ScanMode == "backfill" && claim.Window.From.IsZero() {
 			claim.Window.From = page.ResolvedAccount.CreatedAt.UTC()
+		}
+		for _, skip := range report.Skips {
+			// Repository names are logged for operators only; coverage gaps
+			// and stored reports never carry them.
+			r.logger.WarnContext(ctx, "commit scan skipped part of a repository",
+				"source", source, "job_id", claim.ID, "repository", skip.Repository,
+				"action", skip.Action, "http_status", skip.Status,
+				"from", skip.Window.From, "to", skip.Window.To)
 		}
 		report = sanitizeFetchReport(report)
 		report.Requests++
@@ -330,7 +340,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 				report.RateLimitResetAt != nil && report.RateLimitResetAt.After(retryAt) {
 				retryAt = *report.RateLimitResetAt
 			}
-			retryErr := r.store.RetryCollectionJob(ctx, claim, sanitizeFetchError(fetchErr), retryAt)
+			retryErr := r.store.RetryCollectionJob(ctx, claim, sanitizeFetchError(fetchErr), retryAt, report.ServerFailure)
 			if retryErr != nil {
 				return errors.Join(fetchErr, retryErr)
 			}
@@ -368,6 +378,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 			return nil
 		}
 		claim.Cursor = page.NextCursor
+		claim.CursorFailures, claim.CursorFailedFetches = 0, 0
 	}
 }
 

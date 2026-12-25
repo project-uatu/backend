@@ -187,6 +187,28 @@ many repositories were skipped. Migrations `010` and `011` remove repository
 names from reasons stored by earlier releases. A replica still running the previous
 release during a rolling update can record a named reason until it is replaced.
 
+A repository whose commit listing keeps returning `500`, `502`, `503` or `504`
+does not stop the scan. After two retries the collector checks, as a request of
+its own, that the repository itself still answers. If it does, the collector
+halves the date range, and repeats the check before each further halving, until
+the forge can serve it. A range of 30 days or less is retried twice and checked
+again before it becomes a coverage gap. If the
+check fails, the forge is treated as down: the job retries as before and no gap
+is written. This only covers outages the repository endpoint shows; if commit
+listings alone fail for every repository, gaps are written. A repository that
+has been removed, made private or turned into a fork in the meantime is skipped
+like any other unavailable one. All of these requests, and any other failed
+request for the repository, count against `UATU_COMMIT_MAX_PAGES`. Each retry
+uses one of the job's attempts. On its last attempt a job no longer retries a
+failing listing: it goes straight to the repository check, so such failures
+cannot fail the job, but ranges may then become gaps without a retry.
+
+Whenever a scan skips or narrows a repository, the worker logs the repository,
+HTTP status and date range at warning level, so restrict access to worker logs
+accordingly. Migration `012` adds the per-cursor failure counts this relies on.
+A collector from an earlier release rejects the cursor of a narrowed repository
+and retries the job, so replace all collectors promptly when upgrading.
+
 `serve` and `collect` do not change the database schema. Run `uatu migrate`
 once before starting or upgrading them; they refuse to start against a schema
 that lacks a migration they need. Concurrent `migrate` runs are serialized by a

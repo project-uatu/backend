@@ -45,6 +45,16 @@ type Cursor struct {
 	RepositoryID  int64  `json:"repository_id,omitempty"`
 	Verified      bool   `json:"verified,omitempty"`
 	RepositorySet string `json:"repository_set,omitempty"`
+	// Ranges are the date ranges still to scan for the current repository once
+	// the forge failed to serve its whole window. The first one is active.
+	Ranges []Range `json:"ranges,omitempty"`
+	// Probe is the status of a failed listing whose repository is checked on
+	// the next page before the failure may narrow the range or become a gap.
+	Probe int `json:"probe,omitempty"`
+	// NarrowedPage carries Page while Ranges or Probe are set. Page itself is
+	// then encoded as 0, which collectors that predate narrowing reject
+	// instead of reading the wrong pages.
+	NarrowedPage int `json:"narrowed_page,omitempty"`
 }
 
 // RepositorySetHash identifies the selected repository list without storing paths in the cursor.
@@ -69,9 +79,21 @@ func DecodeCursor(value string) (Cursor, error) {
 	if err := json.Unmarshal([]byte(value), &cursor); err != nil {
 		return Cursor{}, errors.New("invalid commit cursor")
 	}
+	if cursor.Page == 0 && (cursor.Degraded() || cursor.Probe != 0) {
+		cursor.Page = cursor.NarrowedPage
+	}
+	cursor.NarrowedPage = 0
+	if cursor.Probe != 0 && !ServerFailure(cursor.Probe) {
+		return Cursor{}, errors.New("invalid commit cursor probe")
+	}
 	if cursor.Repository < 0 || cursor.Page < 1 || cursor.Pages < 0 ||
 		cursor.AuthorFilter < 0 || cursor.RepositoryID < 0 {
 		return Cursor{}, errors.New("invalid commit cursor position")
+	}
+	for _, pending := range cursor.Ranges {
+		if pending.From.IsZero() || !pending.From.Before(pending.To) {
+			return Cursor{}, errors.New("invalid commit cursor range")
+		}
 	}
 	if cursor.RepositorySet != "" {
 		value, err := hex.DecodeString(cursor.RepositorySet)
@@ -84,6 +106,10 @@ func DecodeCursor(value string) (Cursor, error) {
 
 // Encode serializes the cursor without provider identities.
 func (c Cursor) Encode() (string, error) {
+	c.NarrowedPage = 0
+	if c.Degraded() || c.Probe != 0 {
+		c.NarrowedPage, c.Page = c.Page, 0
+	}
 	value, err := json.Marshal(c)
 	if err != nil {
 		return "", fmt.Errorf("encode commit cursor: %w", err)
@@ -107,14 +133,8 @@ func SelectRepositories(repositories []string, maximum int) ([]string, bool, err
 
 // CoverageGap creates a bounded gap for a source limit or unavailable interval.
 func CoverageGap(request event.PageRequest, floor time.Time, reason string, boundary bool) (event.Gap, error) {
-	from, to := request.Window.From.UTC(), request.Window.To.UTC()
-	if from.IsZero() {
-		from = floor.UTC()
-	}
-	if to.IsZero() {
-		to = time.Now().UTC()
-	}
-	if reason == "" || from.IsZero() || !from.Before(to) {
+	from, to, err := scanWindow(request, floor)
+	if reason == "" || err != nil {
 		return event.Gap{}, errors.New("commit coverage gap requires a valid range and reason")
 	}
 	return event.Gap{From: from, To: to, Reason: reason, Boundary: boundary}, nil

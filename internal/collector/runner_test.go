@@ -28,6 +28,7 @@ type runnerStore struct {
 	retryCause              error
 	retryAt                 time.Time
 	retryErr                error
+	retryServerFailure      bool
 	deferredAt              time.Time
 	failedReason            string
 	failCalls               int
@@ -99,8 +100,8 @@ func (s *runnerStore) PersistCollectionPage(_ context.Context, claim store.JobCl
 	return successful && page.Done, nil
 }
 
-func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time) error {
-	s.retryCause, s.retryAt = cause, retryAt
+func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time, serverFailure bool) error {
+	s.retryCause, s.retryAt, s.retryServerFailure = cause, retryAt, serverFailure
 	return s.retryErr
 }
 
@@ -293,6 +294,88 @@ func TestRunner_RunOnce_persistsBoundedPages(t *testing.T) {
 	}
 	if storeStub.pages[0].report.RateLimitBucket != "test:shared" {
 		t.Errorf("persisted quota bucket = %q, want test:shared", storeStub.pages[0].report.RateLimitBucket)
+	}
+}
+
+func TestRunner_RunOnce_passesCursorFailuresAndLogsSkippedRepositories(t *testing.T) {
+	instanceID := uuid.New()
+	storeStub := &runnerStore{collectionClaim: &store.JobClaim{
+		CollectionJob: store.CollectionJob{
+			ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: instanceID, SourceKey: "test",
+			ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
+			Cursor: "stuck", CursorFailures: 2, CursorFailedFetches: 3, Attempts: 10, MaxAttempts: 10,
+		},
+		Token: uuid.New(), SyncRunID: uuid.New(),
+	}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
+	connector := &pageConnector{
+		source: "test", bucket: "test:shared",
+		fetch: func(_ context.Context, request event.PageRequest) (event.Page, event.FetchReport, error) {
+			if request.Cursor != "stuck" {
+				return event.Page{Done: true}, event.FetchReport{}, nil
+			}
+			return event.Page{NextCursor: "next"}, event.FetchReport{Skips: []event.RepositorySkip{{
+				Repository: "org/failing", Action: "narrowed date range: server errors", Status: 500,
+			}}}, nil
+		},
+	}
+	var logs strings.Builder
+	runner, err := NewRunner(storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, nil
+	}), slog.New(slog.NewTextHandler(&logs, nil)), RunnerOptions{Owner: "test-worker"})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if worked, err := runner.RunOnce(t.Context()); err != nil || !worked {
+		t.Fatalf("RunOnce() = %t, %v; want true, nil", worked, err)
+	}
+	if len(connector.requests) != 2 || connector.requests[0].CursorFailures != 2 ||
+		connector.requests[0].CursorFailedFetches != 3 || !connector.requests[0].LastAttempt ||
+		connector.requests[1].CursorFailures != 0 || connector.requests[1].CursorFailedFetches != 0 {
+		t.Errorf("connector requests = %+v, want the claim's failure counts on its last attempt and none after the cursor advanced",
+			connector.requests)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "repository=org/failing") ||
+		!strings.Contains(got, "http_status=500") {
+		t.Errorf("logs = %q, want a warning naming the repository and status", got)
+	}
+	var stored []byte
+	for _, page := range storeStub.pages {
+		report, err := json.Marshal(page.report)
+		if err != nil {
+			t.Fatalf("encode persisted report: %v", err)
+		}
+		stored = append(stored, report...)
+	}
+	if strings.Contains(string(stored), "org/failing") {
+		t.Errorf("stored report %s names the repository", stored)
+	}
+}
+
+func TestRunner_RunOnce_reportsOnlyServerFailuresAsCursorFailures(t *testing.T) {
+	for _, serverFailure := range []bool{true, false} {
+		storeStub := &runnerStore{collectionClaim: &store.JobClaim{
+			CollectionJob: store.CollectionJob{
+				ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: uuid.New(), SourceKey: "test",
+				ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
+			},
+			Token: uuid.New(), SyncRunID: uuid.New(),
+		}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
+		connector := &pageConnector{
+			source: "test", bucket: "test:shared",
+			fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
+				return event.Page{}, event.FetchReport{ServerFailure: serverFailure}, errors.New("upstream failed")
+			},
+		}
+		runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+			return nil, nil
+		}))
+		if _, err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatalf("RunOnce() error = %v", err)
+		}
+		if storeStub.retryCause == nil || storeStub.retryServerFailure != serverFailure {
+			t.Errorf("retry cause = %v, server failure = %t; want a retry with server failure %t",
+				storeStub.retryCause, storeStub.retryServerFailure, serverFailure)
+		}
 	}
 }
 

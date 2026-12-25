@@ -126,15 +126,33 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		}
 		return event.Page{NextCursor: next}, report, nil
 	}
+	if cursor.Probe != 0 {
+		// An earlier listing failed. Check the repository itself, as a page of
+		// its own, before that failure may narrow the range or become a gap.
+		listingStatus, window := cursor.Probe, cursor.Window(request)
+		probeStatus, probeErr := c.probeRepository(ctx, repository, cursor.RepositoryID, &report)
+		outcome, err := cursor.ProbeResult(request, floorDate, c.maxPages, probeStatus, probeErr)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		if outcome.Retry {
+			return event.Page{}, report, fmt.Errorf("check GitLab repository after server errors: %w", probeErr)
+		}
+		if outcome.Unavailable {
+			listingStatus = probeStatus
+		}
+		return c.finishFailure(request, repository, &cursor, outcome, listingStatus, window, report, len(repositories))
+	}
 	query := url.Values{
 		"page":     {strconv.Itoa(cursor.Page)},
 		"per_page": {strconv.Itoa(commit.PageSize)},
 	}
-	if !request.Window.From.IsZero() {
-		query.Set("since", request.Window.From.UTC().Format(time.RFC3339))
+	window := cursor.Window(request)
+	if !window.From.IsZero() {
+		query.Set("since", window.From.UTC().Format(time.RFC3339))
 	}
-	if !request.Window.To.IsZero() {
-		query.Set("until", request.Window.To.UTC().Format(time.RFC3339))
+	if !window.To.IsZero() {
+		query.Set("until", window.To.UTC().Format(time.RFC3339))
 	}
 	path := fmt.Sprintf("/projects/%s/repository/commits", url.PathEscape(repository))
 	response, upstream, err := c.client.Get(ctx, path, query, quotaBucket)
@@ -143,11 +161,16 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusConflict ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, &report); err != nil {
+		if err := appendProjectGap(request, &report, repository, statusErr.StatusCode); err != nil {
 			return event.Page{}, report, err
 		}
 		advanceCommitRepository(&cursor)
 		return finishGitLabCommitPage(nil, cursor, len(repositories), report)
+	}
+	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
+		if outcome := cursor.ListingFailed(request, &report, statusErr.StatusCode); !outcome.Retry {
+			return c.finishFailure(request, repository, &cursor, outcome, statusErr.StatusCode, window, report, len(repositories))
+		}
 	}
 	if err != nil {
 		return event.Page{}, report, fmt.Errorf("list GitLab commits: %w", err)
@@ -166,7 +189,7 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			events = append(events, raw)
 		}
 	}
-	cursor.Pages++
+	cursor.Pages += 1 + request.CursorFailedFetches
 	nextPage := strings.TrimSpace(response.Header.Get("X-Next-Page"))
 	hasNext := nextPage != ""
 	if hasNext {
@@ -175,17 +198,19 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 			return event.Page{Events: events}, report, errors.New("GitLab returned an invalid next-page header")
 		}
 	}
-	if cursor.Pages >= c.maxPages && hasNext {
-		gap, err := commit.CoverageGap(request, floorDate,
-			"commit page limit reached for a repository", true)
+	if cursor.Pages >= c.maxPages && (hasNext || len(cursor.Ranges) > 1) {
+		gap, err := cursor.PageLimitGap(request, floorDate)
 		if err != nil {
 			return event.Page{}, report, err
 		}
 		report.Gaps = append(report.Gaps, gap)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: "gave up: page limit", Window: request.Window,
+		})
 		advanceCommitRepository(&cursor)
 	} else if hasNext {
 		cursor.Page, _ = strconv.Atoi(nextPage)
-	} else {
+	} else if !cursor.FinishRange() {
 		advanceCommitRepository(&cursor)
 	}
 	return finishGitLabCommitPage(events, cursor, len(repositories), report)
@@ -210,7 +235,7 @@ func (c *CommitConnector) verifyProject(
 	if errors.As(err, &statusErr) &&
 		(statusErr.StatusCode == http.StatusNotFound ||
 			statusErr.StatusCode == http.StatusUnavailableForLegalReasons) {
-		if err := appendProjectGap(request, report); err != nil {
+		if err := appendProjectGap(request, report, repository, statusErr.StatusCode); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -232,7 +257,7 @@ func (c *CommitConnector) verifyProject(
 	}
 	if project.ID <= 0 || project.Path != repository || project.Visibility != "public" ||
 		project.ForkedFrom != nil {
-		if err := appendProjectGap(request, report); err != nil {
+		if err := appendProjectGap(request, report, repository, 0); err != nil {
 			return false, "", err
 		}
 		advanceCommitRepository(cursor)
@@ -282,13 +307,17 @@ func hasAssignedEmail(request event.PageRequest) bool {
 	return false
 }
 
-func appendProjectGap(request event.PageRequest, report *event.FetchReport) error {
+func appendProjectGap(request event.PageRequest, report *event.FetchReport, repository string, status int) error {
 	gap, err := commit.CoverageGap(request, floorDate,
 		"repository is unavailable, not public, or a fork", true)
 	if err != nil {
 		return err
 	}
 	report.Gaps = append(report.Gaps, gap)
+	report.Skips = append(report.Skips, event.RepositorySkip{
+		Repository: repository, Action: "skipped: unavailable, not public, or a fork",
+		Status: status, Window: request.Window,
+	})
 	return nil
 }
 
@@ -298,6 +327,8 @@ func advanceCommitRepository(cursor *commit.Cursor) {
 	cursor.Pages = 0
 	cursor.RepositoryID = 0
 	cursor.Verified = false
+	cursor.Ranges = nil
+	cursor.Probe = 0
 }
 
 func finishGitLabCommitPage(
@@ -311,4 +342,64 @@ func finishGitLabCommitPage(
 		return event.Page{}, report, err
 	}
 	return event.Page{Events: events, NextCursor: next}, report, nil
+}
+
+// probeRepository requests the repository itself. It tells a failure of one
+// repository's commit listing from a forge outage, during which the
+// repository fails as well, and confirms that the repository is still the
+// public, non-fork repository that was verified.
+func (c *CommitConnector) probeRepository(
+	ctx context.Context, repository string, repositoryID int64, report *event.FetchReport,
+) (int, error) {
+	response, upstream, err := c.client.Get(ctx, "/projects/"+url.PathEscape(repository), nil, quotaBucket)
+	mergeReport(report, upstream)
+	var statusErr *forgehttp.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode, err
+	}
+	if err != nil {
+		return 0, err
+	}
+	var project struct {
+		ID         int64     `json:"id"`
+		Path       string    `json:"path_with_namespace"`
+		Visibility string    `json:"visibility"`
+		ForkedFrom *struct{} `json:"forked_from_project"`
+	}
+	if err := json.Unmarshal(response.Body, &project); err != nil {
+		return 0, fmt.Errorf("decode GitLab project: %w", err)
+	}
+	if project.ID <= 0 || project.Path == "" || project.Visibility == "" {
+		return 0, errors.New("decode GitLab project: incomplete metadata")
+	}
+	if project.ID != repositoryID || project.Path != repository || project.Visibility != "public" ||
+		project.ForkedFrom != nil {
+		return 0, commit.ErrRepositoryChanged
+	}
+	return 0, nil
+}
+
+// finishFailure applies the outcome of a failed commit listing, or of the
+// repository check that followed it, and returns an empty page.
+func (c *CommitConnector) finishFailure(
+	request event.PageRequest, repository string, cursor *commit.Cursor, outcome commit.FailureOutcome,
+	status int, window event.Window, report event.FetchReport, repositoryCount int,
+) (event.Page, event.FetchReport, error) {
+	if outcome.Unavailable {
+		if err := appendProjectGap(request, &report, repository, status); err != nil {
+			return event.Page{}, report, err
+		}
+		advanceCommitRepository(cursor)
+		return finishGitLabCommitPage(nil, *cursor, repositoryCount, report)
+	}
+	report.Gaps = append(report.Gaps, outcome.Gaps...)
+	if outcome.Action != "" {
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: outcome.Action, Status: status, Window: window,
+		})
+	}
+	if outcome.Finished {
+		advanceCommitRepository(cursor)
+	}
+	return finishGitLabCommitPage(nil, *cursor, repositoryCount, report)
 }

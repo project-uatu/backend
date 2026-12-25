@@ -52,6 +52,14 @@ type PageRequest struct {
 	Window            Window
 	Cursor            string
 	PageSize          int
+	// CursorFailures counts consecutive fetches at Cursor that failed with a
+	// forge-side error on a commit listing.
+	CursorFailures int
+	// CursorFailedFetches counts all failed fetches at Cursor, whatever the
+	// cause, so connectors can charge them to a request budget.
+	CursorFailedFetches int
+	// LastAttempt reports that the job fails if this fetch returns an error.
+	LastAttempt bool
 }
 
 // RawEvent is a source record before normalization.
@@ -106,6 +114,21 @@ type FetchReport struct {
 	ContributionCounts []ContributionCount `json:"contribution_counts,omitempty"`
 	CoverageScope      string              `json:"coverage_scope,omitempty"`
 	KnownRepositories  []string            `json:"known_repositories,omitempty"`
+	// Skips are logged for operators and never stored, because they name
+	// repositories.
+	Skips []RepositorySkip `json:"-"`
+	// ServerFailure marks a fetch that failed with a forge-side error on a
+	// commit listing. Only these count toward PageRequest.CursorFailures.
+	ServerFailure bool `json:"-"`
+}
+
+// RepositorySkip describes a repository that a connector skipped, narrowed or
+// gave up on.
+type RepositorySkip struct {
+	Repository string
+	Action     string
+	Status     int
+	Window     Window
 }
 
 // ContributionCount is an upstream aggregate observation, not a timeline event.

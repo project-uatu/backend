@@ -578,6 +578,9 @@ func (c *HistoryConnector) verifyRepo(ctx context.Context, request event.PageReq
 				return nil, gapErr
 			}
 			report.Gaps = append(report.Gaps, gap)
+			report.Skips = append(report.Skips, event.RepositorySkip{
+				Repository: task.Repo, Action: "skipped: unavailable", Status: statusErr.StatusCode, Window: request.Window,
+			})
 			popTask(state)
 			return nil, nil
 		}
@@ -874,6 +877,11 @@ func releaseLimitGap(request event.PageRequest, state *scanState, report *event.
 		return err
 	}
 	report.Gaps = append(report.Gaps, gap)
+	if len(state.Tasks) > 0 {
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: state.Tasks[0].Repo, Action: "gave up: release limit", Window: request.Window,
+		})
+	}
 	popTask(state)
 	return nil
 }
