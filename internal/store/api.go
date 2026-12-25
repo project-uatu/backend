@@ -161,12 +161,16 @@ func insertOnboardingJob(ctx context.Context, tx pgx.Tx, sourceKey string, forge
 			(id, person_id, forge_instance_id, source_key, status, due_at, max_attempts,
 			 cursor, scan_mode, onboarding_login, window_start, window_end)
 		VALUES ($1, $2, $3, $4, 'queued', now(), $5, '', $6, $7, NULL, $8)
-		RETURNING due_at`,
+		RETURNING id, person_id, source_key, status, attempts, max_attempts,
+		          due_at, created_at, updated_at`,
 		job.ID, job.PersonID, job.ForgeInstanceID, job.SourceKey,
-		job.MaxAttempts, job.ScanMode, job.OnboardingLogin, job.Window.To).Scan(&job.DueAt)
+		job.MaxAttempts, job.ScanMode, job.OnboardingLogin, job.Window.To).
+		Scan(&job.ID, &job.PersonID, &job.SourceKey, &job.Status, &job.Attempts,
+			&job.MaxAttempts, &job.DueAt, &job.CreatedAt, &job.UpdatedAt)
 	if err != nil {
 		return CollectionJob{}, fmt.Errorf("enqueue initial account resolution: %w", err)
 	}
+	job.CreatedAt, job.UpdatedAt = job.CreatedAt.UTC(), job.UpdatedAt.UTC()
 	return job, nil
 }
 

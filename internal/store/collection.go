@@ -33,6 +33,7 @@ type CollectionJob struct {
 	PersonID        uuid.UUID
 	ForgeInstanceID uuid.UUID
 	SourceKey       string
+	Status          string
 	ScanMode        string
 	OnboardingLogin string
 	Window          event.Window
@@ -41,6 +42,8 @@ type CollectionJob struct {
 	DueAt           time.Time
 	Attempts        int
 	MaxAttempts     int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // CollectionJobInput describes collection work to enqueue.

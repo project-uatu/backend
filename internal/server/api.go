@@ -300,11 +300,9 @@ func createPersonHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 			writeError(w, r, logger, http.StatusInternalServerError, "failed to create person")
 			return
 		}
-		apiJob, err := s.APIJobByID(r.Context(), job.ID)
-		if err != nil {
-			logger.ErrorContext(r.Context(), "read initial API collection job", "request_id", r.Header.Get("X-Request-ID"), "job_id", job.ID, "err", err)
-			writeError(w, r, logger, http.StatusInternalServerError, "failed to read initial collection job")
-			return
+		apiJob := store.APIJob{
+			ID: job.ID, PersonID: job.PersonID, Source: job.SourceKey, Status: job.Status,
+			Attempts: job.Attempts, MaxAttempts: job.MaxAttempts, CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt,
 		}
 		w.Header().Set("Location", "/v1/jobs/"+job.ID.String())
 		writeResponseStatus(w, r, logger, http.StatusCreated, struct {

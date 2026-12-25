@@ -35,6 +35,7 @@ type testStore struct {
 	createdJob     store.CollectionJob
 	apiJob         store.APIJob
 	createCalls    int
+	jobCalls       int
 	lastForge      store.ForgeInstance
 	queuedKey      string
 	person         uuid.UUID
@@ -118,12 +119,17 @@ func (s *testStore) CreateOnboardedPerson(_ context.Context, forge store.ForgeIn
 		job.ID = uuid.New()
 		job.PersonID = person.ID
 		job.SourceKey = store.SourceGitHubHistory
+		job.Status = "queued"
+		job.MaxAttempts = 10
+		job.CreatedAt = time.Now().UTC()
+		job.UpdatedAt = job.CreatedAt
 		s.createdJob = job
 	}
 	return person, job, s.createErr
 }
 
 func (s *testStore) APIJobByID(_ context.Context, jobID uuid.UUID) (store.APIJob, error) {
+	s.jobCalls++
 	if s.jobErr != nil {
 		return store.APIJob{}, s.jobErr
 	}
@@ -285,6 +291,41 @@ func TestHandler_createPerson(t *testing.T) {
 	NewHandler(invalid, testLogger(), testOptions()).ServeHTTP(badResponse, badRequest)
 	if badResponse.Code != http.StatusBadRequest || invalid.createCalls != 0 {
 		t.Errorf("POST /v1/persons with unknown field = %d and %d store calls, want 400 and zero", badResponse.Code, invalid.createCalls)
+	}
+}
+
+func TestHandler_createPersonReturnsCommittedJobWhenFollowUpReadFails(t *testing.T) {
+	personID, jobID := uuid.New(), uuid.New()
+	displayName := "Octo Cat"
+	createdAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	updatedAt := createdAt.Add(time.Second)
+	s := &testStore{
+		createdPerson: store.Person{ID: personID, DisplayName: &displayName, CreatedAt: createdAt},
+		createdJob: store.CollectionJob{
+			ID: jobID, PersonID: personID, SourceKey: store.SourceGitHubHistory,
+			Status: "queued", MaxAttempts: 10, CreatedAt: createdAt, UpdatedAt: updatedAt,
+		},
+		jobErr: errors.New("follow-up job read failed"),
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/persons", strings.NewReader(
+		`{"login":"octocat","display_name":"Octo Cat"}`))
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	res := httptest.NewRecorder()
+	NewHandler(s, testLogger(), testOptions()).ServeHTTP(res, req)
+
+	if res.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/persons status = %d, want %d: %s", res.Code, http.StatusCreated, res.Body.String())
+	}
+	if got, want := res.Header().Get("Location"), "/v1/jobs/"+jobID.String(); got != want {
+		t.Errorf("POST /v1/persons Location = %q, want %q", got, want)
+	}
+	wantBody := `{"data":{"person":{"id":"` + personID.String() + `","display_name":"Octo Cat","created_at":"2026-01-02T03:04:05Z","sources":[]},"job":{"id":"` + jobID.String() + `","person_id":"` + personID.String() + `","source":"github_history","status":"queued","attempts":0,"max_attempts":10,"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:06Z"}}}` + "\n"
+	if got := res.Body.String(); got != wantBody {
+		t.Errorf("POST /v1/persons body = %q, want %q", got, wantBody)
+	}
+	if s.jobCalls != 0 {
+		t.Errorf("POST /v1/persons follow-up job reads = %d, want 0", s.jobCalls)
 	}
 }
 
