@@ -279,7 +279,7 @@ func trackGitHubAccountTx(ctx context.Context, tx pgx.Tx, expectedPersonID, forg
 		  AND ik.normalized_value <> $3
 		  AND NOT EXISTS (
 		      SELECT 1 FROM identity_claims ic
-		      WHERE ic.id = ia.claim_id AND ic.method = 'api_onboarding'
+		      WHERE ic.id = ia.claim_id AND ic.method IN ('api_onboarding', 'api_rename')
 		        AND ic.disposition = 'accepted'
 		  )`,
 		personID, forgeInstanceID, strings.ToLower(account.Login)); err != nil {
