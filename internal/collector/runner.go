@@ -16,10 +16,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/project-uatu/backend/internal/event"
+	"github.com/project-uatu/backend/internal/normalizer"
 	"github.com/project-uatu/backend/internal/store"
 )
 
-const defaultPageSize = 100
+const (
+	defaultPageSize              = 100
+	permanentNormalizationReason = "normalization failed permanently"
+)
 
 type durableWork interface {
 	ClaimCollectionJobForSources(context.Context, string, time.Duration, []string) (store.JobClaim, bool, error)
@@ -479,9 +483,21 @@ func (r *Runner) processNormalization(ctx context.Context, claim store.Normaliza
 		if normalizeErr != nil {
 			return errors.Join(heartbeatErr, fmt.Errorf("normalize raw event: %w", normalizeErr))
 		}
-		return heartbeatErr
+		if errors.Is(heartbeatErr, store.ErrLeaseLost) {
+			return heartbeatErr
+		}
+		retryAt := nextRetry(claim.Attempts)
+		if retryErr := r.store.RetryNormalizationJob(ctx, claim, errors.New("normalization lease failed"), retryAt); retryErr != nil {
+			return errors.Join(heartbeatErr, retryErr)
+		}
+		r.logger.ErrorContext(ctx, "normalization lease will retry", "raw_event_id", claim.RawEventID,
+			"normalizer_version", claim.NormalizerVersion, "err", safeFetchFailure(heartbeatErr))
+		return nil
 	}
 	if normalizeErr != nil {
+		if isPermanentNormalizationError(normalizeErr) {
+			return r.failNormalization(ctx, claim, fmt.Errorf("normalize raw event: %w", normalizeErr))
+		}
 		retryAt := nextRetry(claim.Attempts)
 		if retryErr := r.store.RetryNormalizationJob(ctx, claim, errors.New("normalization failed"), retryAt); retryErr != nil {
 			return errors.Join(fmt.Errorf("normalize raw event: %w", normalizeErr), retryErr)
@@ -494,6 +510,9 @@ func (r *Runner) processNormalization(ctx context.Context, claim store.Normaliza
 		if errors.Is(err, store.ErrLeaseLost) {
 			return err
 		}
+		if isPermanentNormalizationError(err) {
+			return r.failNormalization(ctx, claim, fmt.Errorf("persist normalized event: %w", err))
+		}
 		retryAt := nextRetry(claim.Attempts)
 		if retryErr := r.store.RetryNormalizationJob(ctx, claim, errors.New("normalization persistence failed"), retryAt); retryErr != nil {
 			return errors.Join(fmt.Errorf("persist normalized event: %w", err), retryErr)
@@ -501,6 +520,22 @@ func (r *Runner) processNormalization(ctx context.Context, claim store.Normaliza
 		r.logger.ErrorContext(ctx, "normalization persistence will retry",
 			"raw_event_id", claim.RawEventID, "err", safeFetchFailure(err))
 	}
+	return nil
+}
+
+func isPermanentNormalizationError(err error) bool {
+	return normalizer.IsPermanent(err) &&
+		!errors.Is(err, store.ErrLeaseLost) &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded)
+}
+
+func (r *Runner) failNormalization(ctx context.Context, claim store.NormalizationClaim, cause error) error {
+	if err := r.store.FailNormalizationJob(ctx, claim, permanentNormalizationReason); err != nil {
+		return errors.Join(cause, err)
+	}
+	r.logger.ErrorContext(ctx, "normalization failed permanently", "raw_event_id", claim.RawEventID,
+		"normalizer_version", claim.NormalizerVersion, "err", safeFetchFailure(cause))
 	return nil
 }
 

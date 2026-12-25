@@ -56,7 +56,10 @@ those limits. Repeating the command reuses the person record and schedules
 incremental scans with a seven-day overlap after a successful backfill. A commit
 scan that finds a repository not yet covered by a completed commit scan
 backfills from the account's start instead. Commit normalization jobs use
-version 2, so workers that predate commit handlers never claim them.
+version 2, so workers that predate commit handlers never claim them. Deterministic
+normalization failures, such as missing handlers or invalid payload schemas, are
+marked failed immediately; transient database, lease and upstream failures retain
+bounded retries, while lease loss remains a separate recovery path.
 
 `GITHUB_TOKEN` is required for all `collect` modes: GitHub GraphQL requires
 authentication for stable account refresh and contribution aggregates. Serving

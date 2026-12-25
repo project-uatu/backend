@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/project-uatu/backend/internal/event"
 	"github.com/project-uatu/backend/internal/identity"
+	"github.com/project-uatu/backend/internal/normalizer"
 )
 
 // LegacyActorQuarantineReason is the stable failed-job marker for manual remediation.
@@ -133,14 +134,14 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 	seenActions := make(map[string]struct{}, len(actions))
 	for _, action := range actions {
 		if err := action.Validate(); err != nil {
-			return fmt.Errorf("validate normalized action: %w", err)
+			return fmt.Errorf("validate normalized action: %w", normalizer.Permanent(err))
 		}
 		if _, exists := seenActions[action.Key]; exists {
-			return fmt.Errorf("duplicate normalized action key %q", action.Key)
+			return normalizer.Permanent(fmt.Errorf("duplicate normalized action key %q", action.Key))
 		}
 		seenActions[action.Key] = struct{}{}
 		if err := validateActors(action.Actors); err != nil {
-			return fmt.Errorf("validate normalized action actors: %w", err)
+			return fmt.Errorf("validate normalized action actors: %w", normalizer.Permanent(err))
 		}
 	}
 	tx, err := s.db.Begin(ctx)
@@ -515,7 +516,7 @@ func resolveActor(ctx context.Context, q actorResolver, actor event.Actor) (pers
 	}
 	normalized, err := identity.Normalize(provider, actor.Key.IdentityKey.Kind, actor.Key.IdentityKey.Value)
 	if err != nil {
-		return personLink{}, false, fmt.Errorf("normalize actor identity: %w", err)
+		return personLink{}, false, fmt.Errorf("normalize actor identity: %w", normalizer.Permanent(err))
 	}
 	var result personLink
 	if actor.Key.ForgeInstanceID == nil {

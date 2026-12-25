@@ -3,6 +3,7 @@
 package forgenorm
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -21,6 +22,21 @@ func TestRegister_rejectsDuplicateSource(t *testing.T) {
 	}
 	if err := Register(registry, "forgejo_history"); err != nil {
 		t.Errorf("registering a second source: %v", err)
+	}
+}
+
+func TestHandlers_markInvalidPayloadPermanent(t *testing.T) {
+	raw := event.RawEvent{
+		Source: "gitlab_history", Kind: KindIssue, ExternalID: "issue-1",
+		Payload: []byte(`{}`), PayloadSchemaVersion: 2,
+	}
+	if _, err := issue(raw); !errors.Is(err, normalizer.ErrPermanent) {
+		t.Errorf("issue(unsupported schema) error = %v, want ErrPermanent", err)
+	}
+	raw.PayloadSchemaVersion = 1
+	raw.Payload = []byte(`not-json`)
+	if _, err := issue(raw); !errors.Is(err, normalizer.ErrPermanent) {
+		t.Errorf("issue(malformed payload) error = %v, want ErrPermanent", err)
 	}
 }
 

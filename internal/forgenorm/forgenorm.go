@@ -63,8 +63,11 @@ func Register(registry *normalizer.Registry, source event.Source) error {
 
 func decode(raw event.RawEvent) (Payload, error) {
 	var p Payload
+	if raw.PayloadSchemaVersion != 1 {
+		return p, normalizer.Permanent(fmt.Errorf("unsupported %s payload schema version %d", raw.Kind, raw.PayloadSchemaVersion))
+	}
 	if err := json.Unmarshal(raw.Payload, &p); err != nil {
-		return p, fmt.Errorf("decode %s payload: %w", raw.Kind, err)
+		return p, normalizer.Permanent(fmt.Errorf("decode %s payload: %w", raw.Kind, err))
 	}
 	return p, nil
 }
@@ -75,7 +78,7 @@ func issue(raw event.RawEvent) ([]event.Action, error) {
 		return nil, err
 	}
 	if p.CreatedAt == nil || p.CreatedAt.IsZero() {
-		return nil, errors.New("issue payload has no creation timestamp")
+		return nil, normalizer.Permanent(errors.New("issue payload has no creation timestamp"))
 	}
 	actions := []event.Action{action("opened", "issue_opened", *p.CreatedAt, p, raw)}
 	if p.ClosedAt != nil && !p.ClosedAt.IsZero() {
@@ -90,7 +93,7 @@ func changeRequest(raw event.RawEvent) ([]event.Action, error) {
 		return nil, err
 	}
 	if p.CreatedAt == nil || p.CreatedAt.IsZero() {
-		return nil, errors.New("change request payload has no creation timestamp")
+		return nil, normalizer.Permanent(errors.New("change request payload has no creation timestamp"))
 	}
 	actions := []event.Action{action("opened", "pull_request_opened", *p.CreatedAt, p, raw)}
 	switch {
@@ -109,7 +112,7 @@ func mergeOnly(raw event.RawEvent) ([]event.Action, error) {
 	}
 	at := occurred(raw, p)
 	if at.IsZero() {
-		return nil, errors.New("merge payload has no timestamp")
+		return nil, normalizer.Permanent(errors.New("merge payload has no timestamp"))
 	}
 	return []event.Action{action("merged", "pull_request_merged", at, p, raw)}, nil
 }
@@ -121,7 +124,7 @@ func review(raw event.RawEvent) ([]event.Action, error) {
 	}
 	at := occurred(raw, p)
 	if at.IsZero() {
-		return nil, errors.New("review payload has no timestamp")
+		return nil, normalizer.Permanent(errors.New("review payload has no timestamp"))
 	}
 	a := action("submitted", "pull_request_reviewed", at, p, raw)
 	a.Title = strings.TrimSpace(p.State)
@@ -135,7 +138,7 @@ func release(raw event.RawEvent) ([]event.Action, error) {
 	}
 	at := occurred(raw, p)
 	if at.IsZero() {
-		return nil, errors.New("release payload has no publication timestamp")
+		return nil, normalizer.Permanent(errors.New("release payload has no publication timestamp"))
 	}
 	return []event.Action{action("published", "release_published", at, p, raw)}, nil
 }

@@ -15,37 +15,46 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/project-uatu/backend/internal/event"
+	"github.com/project-uatu/backend/internal/normalizer"
 	"github.com/project-uatu/backend/internal/store"
 )
 
 type runnerStore struct {
-	collectionClaim       *store.JobClaim
-	collectionClaims      []store.JobClaim
-	normalization         *store.NormalizationClaim
-	pages                 []persistedPage
-	persistErrors         []error
-	retryCause            error
-	retryAt               time.Time
-	retryErr              error
-	deferredAt            time.Time
-	failedReason          string
-	failCalls             int
-	released              bool
-	releaseErr            error
-	quota                 store.QuotaReservation
-	quotaBucket           string
-	releaseQuotaErr       error
-	completed             int
-	normalizedRetry       int
-	collectionRenewals    int
-	collectionRenewErr    error
-	normalizationRenewals int
-	normalizationRenewErr error
-	normalizationRenewed  chan struct{}
-	releasedQuota         int
-	claimErr              error
-	claimErrs             int
-	onClaimErr            func()
+	collectionClaim         *store.JobClaim
+	collectionClaims        []store.JobClaim
+	normalization           *store.NormalizationClaim
+	pages                   []persistedPage
+	persistErrors           []error
+	retryCause              error
+	retryAt                 time.Time
+	retryErr                error
+	deferredAt              time.Time
+	failedReason            string
+	failCalls               int
+	released                bool
+	releaseErr              error
+	quota                   store.QuotaReservation
+	quotaBucket             string
+	releaseQuotaErr         error
+	completed               int
+	normalizedRetry         int
+	collectionRenewals      int
+	collectionRenewErr      error
+	normalizationRenewals   int
+	normalizationRenewErr   error
+	normalizationRenewed    chan struct{}
+	releasedQuota           int
+	claimErr                error
+	claimErrs               int
+	onClaimErr              func()
+	normalizationRetryCause error
+	normalizationRetryAt    time.Time
+	normalizationFailCalls  int
+	normalizationFailReason string
+	normalizationFailErr    error
+	normalizationRetryErr   error
+	onNormalizationRenew    func()
+	completeErr             error
 }
 
 type persistedPage struct {
@@ -129,6 +138,9 @@ func (s *runnerStore) ClaimNormalizationJob(_ context.Context, _ string, version
 
 func (s *runnerStore) RenewNormalizationLease(context.Context, store.NormalizationClaim, time.Duration) error {
 	s.normalizationRenewals++
+	if s.onNormalizationRenew != nil {
+		s.onNormalizationRenew()
+	}
 	if s.normalizationRenewed != nil {
 		close(s.normalizationRenewed)
 	}
@@ -137,16 +149,20 @@ func (s *runnerStore) RenewNormalizationLease(context.Context, store.Normalizati
 
 func (s *runnerStore) CompleteNormalization(context.Context, store.NormalizationClaim, []event.Action) error {
 	s.completed++
-	return nil
+	return s.completeErr
 }
 
-func (s *runnerStore) RetryNormalizationJob(context.Context, store.NormalizationClaim, error, time.Time) error {
+func (s *runnerStore) RetryNormalizationJob(_ context.Context, _ store.NormalizationClaim, cause error, retryAt time.Time) error {
 	s.normalizedRetry++
-	return nil
+	s.normalizationRetryCause = cause
+	s.normalizationRetryAt = retryAt
+	return s.normalizationRetryErr
 }
 
-func (s *runnerStore) FailNormalizationJob(context.Context, store.NormalizationClaim, string) error {
-	return nil
+func (s *runnerStore) FailNormalizationJob(_ context.Context, _ store.NormalizationClaim, reason string) error {
+	s.normalizationFailCalls++
+	s.normalizationFailReason = reason
+	return s.normalizationFailErr
 }
 
 func (s *runnerStore) ReserveRateLimit(_ context.Context, bucket string, _ store.JobClaim, _ time.Duration) (store.QuotaReservation, error) {
@@ -502,6 +518,189 @@ func TestRunner_RunOnce_normalizesStoredEvent(t *testing.T) {
 	}
 	if storeStub.completed != 1 {
 		t.Errorf("completed normalizations = %d, want 1", storeStub.completed)
+	}
+}
+
+func TestRunner_RunOnce_classifiesNormalizationFailures(t *testing.T) {
+	permanentCause := errors.New("private payload detail")
+	transientCause := errors.New("private database detail")
+	tests := []struct {
+		name           string
+		normalizeErr   error
+		completeErr    error
+		wantFail       int
+		wantRetry      int
+		wantRetryCause string
+		wantErr        error
+	}{
+		{
+			name:         "permanent normalization error",
+			normalizeErr: normalizer.Permanent(permanentCause),
+			wantFail:     1,
+		},
+		{
+			name:           "transient normalization error",
+			normalizeErr:   transientCause,
+			wantRetry:      1,
+			wantRetryCause: "normalization failed",
+		},
+		{
+			name:           "transient persistence error",
+			completeErr:    transientCause,
+			wantRetry:      1,
+			wantRetryCause: "normalization persistence failed",
+		},
+		{
+			name:        "permanent persistence error",
+			completeErr: normalizer.Permanent(permanentCause),
+			wantFail:    1,
+		},
+		{
+			name:        "lease loss remains recovery",
+			completeErr: fmt.Errorf("complete normalization: %w", store.ErrLeaseLost),
+			wantErr:     store.ErrLeaseLost,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storeStub := &runnerStore{
+				normalization: &store.NormalizationClaim{
+					RawEventID: uuid.New(), NormalizerVersion: 1, Attempts: 1, MaxAttempts: 3,
+					Event: event.RawEvent{Source: "test", Kind: "change", ExternalID: "stored"},
+				},
+				completeErr: tt.completeErr,
+			}
+			runner := newTestRunner(t, storeStub, nil, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+				return nil, tt.normalizeErr
+			}))
+
+			worked, err := runner.RunOnce(t.Context())
+			if !worked {
+				t.Fatal("RunOnce() worked = false, want true")
+			}
+			if tt.wantErr == nil && err != nil {
+				t.Errorf("RunOnce() error = %v, want nil", err)
+			}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("RunOnce() error = %v, want %v", err, tt.wantErr)
+			}
+			if storeStub.normalizationFailCalls != tt.wantFail {
+				t.Errorf("FailNormalizationJob calls = %d, want %d", storeStub.normalizationFailCalls, tt.wantFail)
+			}
+			if storeStub.normalizedRetry != tt.wantRetry {
+				t.Errorf("RetryNormalizationJob calls = %d, want %d", storeStub.normalizedRetry, tt.wantRetry)
+			}
+			if tt.wantFail > 0 && storeStub.normalizationFailReason != permanentNormalizationReason {
+				t.Errorf("permanent failure reason = %q, want %q", storeStub.normalizationFailReason, permanentNormalizationReason)
+			}
+			if tt.wantRetry > 0 {
+				if storeStub.normalizationRetryCause == nil || storeStub.normalizationRetryCause.Error() != tt.wantRetryCause {
+					t.Errorf("retry cause = %v, want %q", storeStub.normalizationRetryCause, tt.wantRetryCause)
+				}
+				if storeStub.normalizationRetryAt.IsZero() {
+					t.Error("retry time is zero, want a bounded retry time")
+				}
+			}
+		})
+	}
+}
+
+func TestRunner_RunOnce_preservesPermanentFailureChain(t *testing.T) {
+	permanentCause := errors.New("private payload detail")
+	failErr := errors.New("database unavailable")
+	storeStub := &runnerStore{
+		normalization: &store.NormalizationClaim{
+			RawEventID: uuid.New(), NormalizerVersion: 1, Attempts: 1, MaxAttempts: 3,
+			Event: event.RawEvent{Source: "test", Kind: "change", ExternalID: "stored"},
+		},
+		normalizationFailErr: failErr,
+	}
+	runner := newTestRunner(t, storeStub, nil, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+		return nil, normalizer.Permanent(permanentCause)
+	}))
+
+	worked, err := runner.RunOnce(t.Context())
+	if !worked {
+		t.Fatal("RunOnce() worked = false, want true")
+	}
+	if !errors.Is(err, normalizer.ErrPermanent) || !errors.Is(err, permanentCause) || !errors.Is(err, failErr) {
+		t.Errorf("RunOnce() error = %v, want permanent, payload and database causes", err)
+	}
+	if storeStub.normalizedRetry != 0 {
+		t.Errorf("RetryNormalizationJob calls = %d, want 0 after permanent failure update fails", storeStub.normalizedRetry)
+	}
+}
+
+func TestRunner_RunOnce_handlesNormalizationLeaseFailures(t *testing.T) {
+	tests := []struct {
+		name      string
+		renewErr  error
+		wantRetry int
+		wantErr   error
+	}{
+		{
+			name:      "transient renewal failure retries",
+			renewErr:  errors.New("private lease database detail"),
+			wantRetry: 1,
+		},
+		{
+			name:     "lease loss remains recovery",
+			renewErr: fmt.Errorf("renew normalization lease: %w", store.ErrLeaseLost),
+			wantErr:  store.ErrLeaseLost,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			renewCalled := make(chan struct{})
+			storeStub := &runnerStore{
+				normalization: &store.NormalizationClaim{
+					RawEventID: uuid.New(), NormalizerVersion: 1, Attempts: 1, MaxAttempts: 3,
+					Event: event.RawEvent{Source: "test", Kind: "change", ExternalID: "stored"},
+				},
+				normalizationRenewErr: tt.renewErr,
+				onNormalizationRenew:  func() { close(renewCalled) },
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			runner, err := NewRunner(storeStub, nil, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+				select {
+				case <-renewCalled:
+					return nil, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}), slog.New(slog.NewTextHandler(io.Discard, nil)), RunnerOptions{
+				Owner: "test-worker", LeaseDuration: 3 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("NewRunner: %v", err)
+			}
+
+			worked, err := runner.RunOnce(ctx)
+			if !worked {
+				t.Fatal("RunOnce() worked = false, want true")
+			}
+			if tt.wantErr == nil && err != nil {
+				t.Errorf("RunOnce() error = %v, want nil", err)
+			}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("RunOnce() error = %v, want %v", err, tt.wantErr)
+			}
+			if storeStub.normalizedRetry != tt.wantRetry {
+				t.Errorf("RetryNormalizationJob calls = %d, want %d", storeStub.normalizedRetry, tt.wantRetry)
+			}
+			if storeStub.normalizationFailCalls != 0 {
+				t.Errorf("FailNormalizationJob calls = %d, want 0", storeStub.normalizationFailCalls)
+			}
+			if tt.wantRetry > 0 {
+				if storeStub.normalizationRetryCause == nil || storeStub.normalizationRetryCause.Error() != "normalization lease failed" {
+					t.Errorf("retry cause = %v, want normalization lease failed", storeStub.normalizationRetryCause)
+				}
+				if storeStub.normalizationRetryAt.IsZero() {
+					t.Error("retry time is zero, want a bounded retry time")
+				}
+			}
+		})
 	}
 }
 

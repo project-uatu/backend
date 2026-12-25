@@ -55,13 +55,23 @@ func NewHistoryNormalizer() (*normalizer.Registry, error) {
 	return registry, nil
 }
 
+func validatePayloadSchema(raw event.RawEvent) error {
+	if raw.PayloadSchemaVersion != 1 {
+		return normalizer.Permanent(fmt.Errorf("unsupported payload schema version %d", raw.PayloadSchemaVersion))
+	}
+	return nil
+}
+
 func normalizeIssue(raw event.RawEvent) ([]event.Action, error) {
+	if err := validatePayloadSchema(raw); err != nil {
+		return nil, err
+	}
 	var payload issuePayload
 	if err := json.Unmarshal(raw.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode issue payload: %w", err)
+		return nil, normalizer.Permanent(fmt.Errorf("decode issue payload: %w", err))
 	}
 	if payload.CreatedAt.IsZero() {
-		return nil, errors.New("issue payload has no creation timestamp")
+		return nil, normalizer.Permanent(errors.New("issue payload has no creation timestamp"))
 	}
 	project := repoName(payload.RepositoryURL, "https://api.github.com")
 	if project == "" {
@@ -82,12 +92,15 @@ func normalizeIssue(raw event.RawEvent) ([]event.Action, error) {
 }
 
 func normalizePullRequest(raw event.RawEvent) ([]event.Action, error) {
+	if err := validatePayloadSchema(raw); err != nil {
+		return nil, err
+	}
 	var payload issuePayload
 	if err := json.Unmarshal(raw.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode pull request payload: %w", err)
+		return nil, normalizer.Permanent(fmt.Errorf("decode pull request payload: %w", err))
 	}
 	if payload.CreatedAt.IsZero() {
-		return nil, errors.New("pull request payload has no creation timestamp")
+		return nil, normalizer.Permanent(errors.New("pull request payload has no creation timestamp"))
 	}
 	project := repoName(payload.RepositoryURL, "https://api.github.com")
 	if project == "" {
@@ -125,12 +138,15 @@ func projectFromURL(rawURL string) string {
 }
 
 func normalizeReview(raw event.RawEvent) ([]event.Action, error) {
+	if err := validatePayloadSchema(raw); err != nil {
+		return nil, err
+	}
 	var payload reviewPayload
 	if err := json.Unmarshal(raw.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode review payload: %w", err)
+		return nil, normalizer.Permanent(fmt.Errorf("decode review payload: %w", err))
 	}
 	if raw.OccurredAt == nil || raw.OccurredAt.IsZero() {
-		return nil, errors.New("review payload has no submission timestamp")
+		return nil, normalizer.Permanent(errors.New("review payload has no submission timestamp"))
 	}
 	project := payload.Repository
 	if project == "" {
@@ -144,12 +160,15 @@ func normalizeReview(raw event.RawEvent) ([]event.Action, error) {
 }
 
 func normalizeRelease(raw event.RawEvent) ([]event.Action, error) {
+	if err := validatePayloadSchema(raw); err != nil {
+		return nil, err
+	}
 	var payload releasePayload
 	if err := json.Unmarshal(raw.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode release payload: %w", err)
+		return nil, normalizer.Permanent(fmt.Errorf("decode release payload: %w", err))
 	}
 	if raw.OccurredAt == nil || raw.OccurredAt.IsZero() {
-		return nil, errors.New("release payload has no publication timestamp")
+		return nil, normalizer.Permanent(errors.New("release payload has no publication timestamp"))
 	}
 	project := payload.Repository
 	if project == "" {

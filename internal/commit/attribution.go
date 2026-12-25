@@ -158,18 +158,21 @@ func GitHubAuthorFilters(request event.PageRequest) []string {
 }
 
 func normalize(raw event.RawEvent) ([]event.Action, error) {
+	if raw.PayloadSchemaVersion != 1 {
+		return nil, normalizer.Permanent(fmt.Errorf("unsupported commit payload schema version %d", raw.PayloadSchemaVersion))
+	}
 	var payload Payload
 	if err := json.Unmarshal(raw.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode commit payload: %w", err)
+		return nil, normalizer.Permanent(fmt.Errorf("decode commit payload: %w", err))
 	}
 	if payload.SHA == "" || payload.Repository == "" || payload.URL == "" ||
 		payload.AuthoredAt.IsZero() || payload.Merge {
-		return nil, errors.New("commit payload is incomplete or describes a merge commit")
+		return nil, normalizer.Permanent(errors.New("commit payload is incomplete or describes a merge commit"))
 	}
 	switch payload.AttributionBasis {
 	case "account_id", "noreply", "assigned_email", "coauthored_by":
 	default:
-		return nil, errors.New("commit payload has an invalid attribution basis")
+		return nil, normalizer.Permanent(errors.New("commit payload has an invalid attribution basis"))
 	}
 	return []event.Action{{
 		Key: "authored", Kind: ActionKind, OccurredAt: payload.AuthoredAt.UTC(),
