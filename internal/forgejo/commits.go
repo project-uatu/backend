@@ -360,6 +360,9 @@ func (c *CommitConnector) probeRepository(
 	if err := json.Unmarshal(response.Body, &repo); err != nil {
 		return 0, fmt.Errorf("decode Codeberg repository: %w", err)
 	}
+	if repo.ID <= 0 || repo.FullName == "" {
+		return 0, errors.New("decode Codeberg repository: incomplete metadata")
+	}
 	if repo.ID != repositoryID || repo.Private || repo.Fork || repo.FullName != repository {
 		return 0, commit.ErrRepositoryChanged
 	}

@@ -369,6 +369,9 @@ func (c *CommitConnector) probeRepository(
 	if err := json.Unmarshal(response.Body, &project); err != nil {
 		return 0, fmt.Errorf("decode GitLab project: %w", err)
 	}
+	if project.ID <= 0 || project.Path == "" || project.Visibility == "" {
+		return 0, errors.New("decode GitLab project: incomplete metadata")
+	}
 	if project.ID != repositoryID || project.Path != repository || project.Visibility != "public" ||
 		project.ForkedFrom != nil {
 		return 0, commit.ErrRepositoryChanged
