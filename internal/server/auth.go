@@ -56,6 +56,12 @@ func secureAPI(next http.Handler, options Options, logger *slog.Logger) http.Han
 
 		if strings.HasPrefix(r.URL.Path, "/v1") {
 			if r.Method == http.MethodOptions {
+				if mux, ok := next.(*http.ServeMux); ok {
+					_, pattern := mux.Handler(r)
+					if allow := apiRouteAllow(pattern); allow != "" {
+						w.Header().Set("Allow", allow)
+					}
+				}
 				writeAuthError(w, logger, requestID, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 				return
 			}

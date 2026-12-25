@@ -566,12 +566,42 @@ func TestHandler_removedSnapshotRoute(t *testing.T) {
 }
 
 func TestHandler_methodNotAllowed(t *testing.T) {
-	req := httptest.NewRequest(http.MethodDelete, "/v1/persons", nil)
-	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	tests := []struct {
+		name      string
+		method    string
+		path      string
+		wantAllow string
+	}{
+		{name: "person collection", method: http.MethodDelete, path: "/v1/persons", wantAllow: "GET, POST"},
+		{name: "person", method: http.MethodDelete, path: "/v1/persons/" + uuid.NewString(), wantAllow: "GET, PATCH"},
+		{name: "sync", method: http.MethodGet, path: "/v1/persons/" + uuid.NewString() + "/sync", wantAllow: "POST"},
+		{name: "job", method: http.MethodPost, path: "/v1/jobs/" + uuid.NewString(), wantAllow: "GET"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			req.Header.Set("Authorization", "Bearer "+testAPIKey)
+			res := httptest.NewRecorder()
+			NewHandler(&testStore{}, testLogger(), testOptions()).ServeHTTP(res, req)
+			if res.Code != http.StatusMethodNotAllowed {
+				t.Errorf("%s %s status = %d, want %d: %s", tt.method, tt.path, res.Code, http.StatusMethodNotAllowed, res.Body.String())
+			}
+			if got := res.Header().Get("Allow"); got != tt.wantAllow {
+				t.Errorf("%s %s Allow = %q, want %q", tt.method, tt.path, got, tt.wantAllow)
+			}
+		})
+	}
+}
+
+func TestHandler_optionsMethodNotAllowed(t *testing.T) {
+	req := httptest.NewRequest(http.MethodOptions, "/v1/persons", nil)
 	res := httptest.NewRecorder()
 	NewHandler(&testStore{}, testLogger(), testOptions()).ServeHTTP(res, req)
 	if res.Code != http.StatusMethodNotAllowed {
-		t.Errorf("DELETE /v1/persons status = %d, want %d: %s", res.Code, http.StatusMethodNotAllowed, res.Body.String())
+		t.Errorf("OPTIONS /v1/persons status = %d, want %d: %s", res.Code, http.StatusMethodNotAllowed, res.Body.String())
+	}
+	if got := res.Header().Get("Allow"); got != "GET, POST" {
+		t.Errorf("OPTIONS /v1/persons Allow = %q, want %q", got, "GET, POST")
 	}
 }
 

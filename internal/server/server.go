@@ -78,6 +78,7 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		"/v1/jobs/{id}",
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Allow", apiRouteAllow(pattern))
 			writeError(w, r, logger, http.StatusMethodNotAllowed, "method not allowed")
 		})
 	}
@@ -85,6 +86,26 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		writeError(w, r, logger, http.StatusNotFound, "API route not found")
 	})
 	return secureAPI(mux, options, logger)
+}
+
+func apiRouteAllow(pattern string) string {
+	switch pattern {
+	case "/v1/persons":
+		return "GET, POST"
+	case "/v1/persons/{id}":
+		return "GET, PATCH"
+	case "/v1/persons/{id}/sync":
+		return "POST"
+	case "/v1/persons/{id}/activity",
+		"/v1/persons/{id}/summary",
+		"/v1/persons/{id}/projects",
+		"/v1/persons/{id}/coverage",
+		"/v1/persons/{id}/counts",
+		"/v1/jobs/{id}":
+		return "GET"
+	default:
+		return ""
+	}
 }
 
 type activityEntry struct {
