@@ -4,6 +4,7 @@ package commit
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,98 +59,144 @@ func TestCursor_NarrowHalvesThenRecordsGapForShortRange(t *testing.T) {
 	}
 }
 
-func TestCursor_NarrowAfterFailureStopsAtPageBudget(t *testing.T) {
-	from := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	request := event.PageRequest{Window: event.Window{From: from, To: from.AddDate(4, 0, 0)}}
-	cursor := Cursor{Page: 1}
-	for failure := 1; failure <= 3; failure++ {
-		gaps, finished, err := cursor.NarrowAfterFailure(request, time.Time{}, 3)
-		if err != nil {
-			t.Fatalf("NarrowAfterFailure: %v", err)
-		}
-		if failure < 3 && (finished || len(gaps) != 0) {
-			t.Fatalf("failure %d = %+v, finished %t; want narrowing to continue", failure, gaps, finished)
-		}
-		if failure == 3 && (!finished || len(gaps) != 1 || !strings.Contains(gaps[0].Reason, "page limit") ||
-			!gaps[0].From.Equal(from)) {
-			t.Fatalf("failure 3 = %+v, finished %t; want the page-limit gap for the whole window", gaps, finished)
-		}
-	}
-}
-
 func TestDecodeCursor_rejectsInvalidRange(t *testing.T) {
 	if _, err := DecodeCursor(`{"page":1,"ranges":[{"from":"2024-02-01T00:00:00Z","to":"2024-01-01T00:00:00Z"}]}`); err == nil {
 		t.Error("DecodeCursor accepted a range that ends before it starts")
 	}
 }
 
-func TestCursor_DecideFailure(t *testing.T) {
+func TestCursor_ListingFailed(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	long := []Range{{From: from, To: from.AddDate(1, 0, 0)}}
 	short := []Range{{From: from, To: from.AddDate(0, 0, 20)}}
-	zero := 0
-	down, gone := errors.New("forge returned HTTP 502"), errors.New("forge returned HTTP 404")
 	tests := []struct {
-		name        string
-		cursor      Cursor
-		failures    int
-		paused      bool
-		probeStatus int
-		probeErr    error
-		want        FailureDecision
-		wantProbe   bool
+		name       string
+		cursor     Cursor
+		failures   int
+		paused     bool
+		wantRetry  bool
+		wantProbe  bool
+		wantPages  int
+		wantRanges int
 	}{
-		{name: "first failures retry", failures: FailureRetries - 1, want: RetryFailure},
-		{name: "repeated failure narrows a reachable repository", failures: FailureRetries, want: NarrowFailure, wantProbe: true},
-		{name: "repeated failure retries during an outage", failures: FailureRetries, probeStatus: 502, probeErr: down,
-			want: RetryFailure, wantProbe: true},
-		{name: "repeated failure skips a removed repository", failures: FailureRetries, probeStatus: 404, probeErr: gone,
-			want: SkipUnavailable, wantProbe: true},
-		{name: "requested pause retries without a probe", failures: FailureRetries, paused: true, want: RetryFailure},
-		{name: "long degraded range narrows without a probe", cursor: Cursor{Ranges: long}, want: NarrowFailure},
-		{name: "short degraded range probes before its gap", cursor: Cursor{Ranges: short}, want: NarrowFailure, wantProbe: true},
-		{name: "short degraded range retries during an outage", cursor: Cursor{Ranges: short}, probeStatus: 502,
-			probeErr: down, want: RetryFailure, wantProbe: true},
-		{name: "page budget probes before its gap", cursor: Cursor{Ranges: long, Pages: 9}, want: NarrowFailure, wantProbe: true},
+		{name: "first failures retry", failures: FailureRetries - 1, wantRetry: true},
+		{name: "repeated failure schedules a repository check", failures: FailureRetries, wantProbe: true, wantPages: 3},
+		{name: "requested pause always retries", failures: FailureRetries, paused: true, wantRetry: true},
+		{name: "long degraded range is halved at once", cursor: Cursor{Ranges: long, Pages: 4}, wantPages: 5, wantRanges: 2},
+		{name: "short degraded range retries first", cursor: Cursor{Ranges: short}, failures: FailureRetries - 1,
+			wantRetry: true, wantRanges: 1},
+		{name: "short degraded range is checked before its gap", cursor: Cursor{Ranges: short}, failures: FailureRetries,
+			wantProbe: true, wantPages: 3, wantRanges: 1},
+		{name: "page budget is checked before its gap", cursor: Cursor{Ranges: long, Pages: 9}, wantProbe: true,
+			wantPages: 10, wantRanges: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var report event.FetchReport
 			if tt.paused {
+				zero := 0
 				report.RateLimitRemaining = &zero
 			}
-			var probed bool
 			cursor := tt.cursor
-			got, status := cursor.DecideFailure(event.PageRequest{CursorFailures: tt.failures}, 10, &report,
-				func() (int, error) {
-					probed = true
-					return tt.probeStatus, tt.probeErr
-				})
-			if got != tt.want || probed != tt.wantProbe {
-				t.Errorf("DecideFailure = %d, probed %t; want %d, probed %t", got, probed, tt.want, tt.wantProbe)
+			cursor.Page = 2
+			request := event.PageRequest{
+				CursorFailures: tt.failures, Window: event.Window{From: from, To: from.AddDate(1, 0, 0)},
 			}
-			if got == SkipUnavailable && status != tt.probeStatus {
-				t.Errorf("status = %d, want the probe's %d", status, tt.probeStatus)
+			outcome, err := cursor.ListingFailed(request, time.Time{}, 10, &report, 502)
+			if err != nil {
+				t.Fatalf("ListingFailed: %v", err)
 			}
-			extra := 0
-			if tt.wantProbe {
-				extra = 1
+			if outcome.Retry != tt.wantRetry || (cursor.Probe == 502) != tt.wantProbe || len(outcome.Gaps) != 0 {
+				t.Errorf("outcome = %+v, probe = %d; want retry %t, probe %t and no gap", outcome, cursor.Probe, tt.wantRetry, tt.wantProbe)
 			}
-			if report.Requests != extra || cursor.Pages != tt.cursor.Pages+extra {
-				t.Errorf("requests = %d, pages = %d; want the probe counted once in both", report.Requests, cursor.Pages)
+			if !report.ServerFailure {
+				t.Error("report does not mark the server failure for the cursor failure count")
+			}
+			if cursor.Pages != max(tt.wantPages, tt.cursor.Pages) || len(cursor.Ranges) != tt.wantRanges {
+				t.Errorf("cursor = %+v, want %d pages and %d ranges", cursor, tt.wantPages, tt.wantRanges)
 			}
 		})
 	}
 }
 
-func TestCursor_NarrowAfterFailureCountsEarlierRetries(t *testing.T) {
-	from := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	request := event.PageRequest{Window: event.Window{From: from, To: from.AddDate(4, 0, 0)}, CursorFailures: 2}
-	cursor := Cursor{Page: 1}
-	if _, _, err := cursor.NarrowAfterFailure(request, time.Time{}, 20); err != nil {
-		t.Fatalf("NarrowAfterFailure: %v", err)
+func TestCursor_ProbeResult(t *testing.T) {
+	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	request := event.PageRequest{Window: event.Window{From: from, To: from.AddDate(1, 0, 0)}}
+	short := []Range{{From: from, To: from.AddDate(0, 0, 20)}, {From: from.AddDate(0, 0, 20), To: from.AddDate(0, 0, 40)}}
+	tests := []struct {
+		name     string
+		cursor   Cursor
+		status   int
+		err      error
+		maxPages int
+		want     FailureOutcome
+		wantGaps []string
+	}{
+		{name: "reachable repository is narrowed", cursor: Cursor{Page: 1, Probe: 500}, maxPages: 10,
+			want: FailureOutcome{Action: "narrowed date range: server errors"}},
+		{name: "reachable repository gets a gap for a short range", cursor: Cursor{Page: 1, Probe: 500, Ranges: short},
+			maxPages: 10, want: FailureOutcome{Action: "skipped date range: server errors"},
+			wantGaps: []string{ServerFailureGapReason}},
+		{name: "page budget ends the repository", cursor: Cursor{Page: 1, Probe: 500, Pages: 9}, maxPages: 10,
+			want: FailureOutcome{Finished: true, Action: "gave up: server errors"}, wantGaps: []string{pageLimitGapReason}},
+		{name: "forge outage retries without a gap", cursor: Cursor{Page: 1, Probe: 500, Ranges: short}, status: 502,
+			err: errors.New("forge returned HTTP 502"), maxPages: 10, want: FailureOutcome{Retry: true}},
+		{name: "transport failure retries without a gap", cursor: Cursor{Page: 1, Probe: 500},
+			err: errors.New("connection reset"), maxPages: 10, want: FailureOutcome{Retry: true}},
+		{name: "removed repository is skipped", cursor: Cursor{Page: 1, Probe: 500}, status: 404,
+			err: errors.New("forge returned HTTP 404"), maxPages: 10, want: FailureOutcome{Unavailable: true}},
 	}
-	if cursor.Pages != 3 {
-		t.Errorf("pages = %d, want the failed request and its two retries", cursor.Pages)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cursor := tt.cursor
+			got, err := cursor.ProbeResult(request, time.Time{}, tt.maxPages, tt.status, tt.err)
+			if err != nil {
+				t.Fatalf("ProbeResult: %v", err)
+			}
+			var reasons []string
+			for _, gap := range got.Gaps {
+				reasons = append(reasons, gap.Reason)
+			}
+			got.Gaps = nil
+			if got.Retry != tt.want.Retry || got.Unavailable != tt.want.Unavailable || got.Finished != tt.want.Finished ||
+				got.Action != tt.want.Action || !slices.Equal(reasons, tt.wantGaps) {
+				t.Errorf("ProbeResult = %+v with gaps %q, want %+v with gaps %q", got, reasons, tt.want, tt.wantGaps)
+			}
+			if tt.err != nil && (cursor.Probe != 500 || cursor.Pages != tt.cursor.Pages) {
+				t.Errorf("cursor = %+v, want the check still pending and nothing counted", cursor)
+			}
+			if tt.err == nil && (cursor.Probe != 0 || cursor.Pages != tt.cursor.Pages+1) {
+				t.Errorf("cursor = %+v, want the check cleared and counted as one page", cursor)
+			}
+		})
+	}
+}
+
+func TestCursor_EncodeHidesNarrowedPageFromOlderCollectors(t *testing.T) {
+	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, cursor := range []Cursor{
+		{Page: 3, Ranges: []Range{{From: from, To: from.AddDate(0, 1, 0)}}},
+		{Page: 3, Probe: 503},
+	} {
+		encoded, err := cursor.Encode()
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		// Collectors that predate narrowing reject any cursor whose page is below 1.
+		if !strings.Contains(encoded, `"page":0,`) {
+			t.Errorf("encoded cursor %s keeps a page an older collector would read", encoded)
+		}
+		decoded, err := DecodeCursor(encoded)
+		if err != nil || decoded.Page != 3 || decoded.NarrowedPage != 0 || decoded.Probe != cursor.Probe ||
+			len(decoded.Ranges) != len(cursor.Ranges) {
+			t.Errorf("DecodeCursor(%s) = %+v, %v; want page 3 and the same state", encoded, decoded, err)
+		}
+	}
+	plain, err := Cursor{Page: 3}.Encode()
+	if err != nil || !strings.Contains(plain, `"page":3,`) || strings.Contains(plain, "narrowed_page") {
+		t.Errorf("Encode(plain) = %s, %v; want the page as before", plain, err)
+	}
+	if _, err := DecodeCursor(`{"repository":0,"page":0,"pages":0}`); err == nil {
+		t.Error("DecodeCursor accepted page 0 without narrowing state")
 	}
 }

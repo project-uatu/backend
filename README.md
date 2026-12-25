@@ -188,16 +188,23 @@ names from reasons stored by earlier releases. A replica still running the previ
 release during a rolling update can record a named reason until it is replaced.
 
 A repository whose commit listing keeps returning `500`, `502`, `503` or `504`
-does not stop the scan. After two retries, and only if the repository itself
-still answers, the collector halves the date range until the forge can serve
-it. A range of 30 days or less that still fails becomes a coverage gap, and all
-requests count against `UATU_COMMIT_MAX_PAGES`. The collector checks that the
-repository still answers before it writes such a gap, so when the forge itself
-is down the job retries as before and no gap is written. A repository that
-has been removed in the meantime is skipped like any other unavailable one. Whenever a scan skips or
-narrows a repository, the worker logs the repository, HTTP status and date
-range at warning level, so restrict access to worker logs accordingly.
-Migration `012` adds the `jobs.cursor_failures` counter this relies on.
+does not stop the scan. After two retries the collector checks, as a request of
+its own, that the repository itself still answers. If it does, the collector
+halves the date range until the forge can serve it. A range of 30 days or less
+is retried twice and checked again before it becomes a coverage gap. If the
+check fails, the forge is treated as down: the job retries as before and no gap
+is written. This only covers outages the repository endpoint shows; if commit
+listings alone fail for every repository, gaps are written. A repository that
+has been removed in the meantime is skipped like any other unavailable one.
+All of these requests count against `UATU_COMMIT_MAX_PAGES`, and each retry
+uses one of the job's attempts, so one repository that fails everywhere can use
+up to eight of the default ten.
+
+Whenever a scan skips or narrows a repository, the worker logs the repository,
+HTTP status and date range at warning level, so restrict access to worker logs
+accordingly. Migration `012` adds the per-cursor failure count this relies on.
+A collector from an earlier release rejects the cursor of a narrowed repository
+and retries the job, so replace all collectors promptly when upgrading.
 
 `serve` and `collect` do not change the database schema. Run `uatu migrate`
 once before starting or upgrading them; they refuse to start against a schema

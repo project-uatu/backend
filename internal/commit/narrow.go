@@ -83,45 +83,20 @@ func (c *Cursor) Narrow(request event.PageRequest, floor time.Time) (*event.Gap,
 	return nil, true, nil
 }
 
-// NarrowAfterFailure applies one server failure to the current repository: it
-// counts the request and its earlier retries against the page budget and
-// narrows the date range. It
-// returns the gaps to record and whether the repository is finished.
-func (c *Cursor) NarrowAfterFailure(request event.PageRequest, floor time.Time, maxPages int) ([]event.Gap, bool, error) {
-	c.Pages += 1 + request.CursorFailures
-	var gaps []event.Gap
-	gap, remaining, err := c.Narrow(request, floor)
-	if err != nil {
-		return nil, false, err
-	}
-	if gap != nil {
-		gaps = append(gaps, *gap)
-	}
-	if !remaining {
-		return gaps, true, nil
-	}
-	if c.Pages < maxPages {
-		return gaps, false, nil
-	}
-	limit, err := CoverageGap(request, floor, pageLimitGapReason, true)
-	if err != nil {
-		return nil, false, err
-	}
-	return append(gaps, limit), true, nil
+// FailureOutcome tells a connector what to do after a server failure on a
+// commit listing, or after the repository check that follows one.
+type FailureOutcome struct {
+	// Retry returns the error so the runner retries with backoff.
+	Retry bool
+	// Unavailable records the repository as unavailable and moves on.
+	Unavailable bool
+	// Gaps are recorded as they are.
+	Gaps []event.Gap
+	// Finished moves on to the next repository.
+	Finished bool
+	// Action describes the outcome for the operator log; empty logs nothing.
+	Action string
 }
-
-// FailureDecision is what a connector does with a server failure on a commit
-// listing.
-type FailureDecision int
-
-const (
-	// RetryFailure returns the error so the runner retries with backoff.
-	RetryFailure FailureDecision = iota
-	// NarrowFailure narrows the date range with NarrowAfterFailure.
-	NarrowFailure
-	// SkipUnavailable records the repository as unavailable and moves on.
-	SkipUnavailable
-)
 
 // Unavailable reports whether a status means the forge refuses to serve a
 // repository, as opposed to failing.
@@ -130,59 +105,79 @@ func Unavailable(status int) bool {
 		status == http.StatusUnavailableForLegalReasons
 }
 
-// DecideFailure decides how to react to a server failure on the current
-// commit listing. Before the first narrowing and before every gap it calls
-// probe, which requests the repository itself and returns its HTTP status, if
-// any, and error. A probe that fails means the forge is down, so the failure
-// is retried and no gap is written. The second result is the probe's status
-// for SkipUnavailable.
-func (c *Cursor) DecideFailure(
-	request event.PageRequest, maxPages int, report *event.FetchReport, probe func() (int, error),
-) (FailureDecision, int) {
+// ListingFailed reacts to a server failure with the given status on the
+// current commit listing. The first failures at a cursor are retried. After
+// that a long range of a degraded repository is halved at once; anything that
+// could end in a gap first schedules a check of the repository itself as the
+// next page, so that the check gets its own quota reservation.
+func (c *Cursor) ListingFailed(
+	request event.PageRequest, floor time.Time, maxPages int, report *event.FetchReport, status int,
+) (FailureOutcome, error) {
+	report.ServerFailure = true
 	if report.RateLimitRemaining != nil && *report.RateLimitRemaining == 0 {
 		// The forge asked for a pause; let the runner honour it.
-		return RetryFailure, 0
+		return FailureOutcome{Retry: true}, nil
 	}
-	if c.Degraded() && !c.NextFailureRecordsGap(maxPages) {
-		return NarrowFailure, 0
+	short := c.Degraded() && c.Ranges[0].To.Sub(c.Ranges[0].From) <= narrowestRange
+	if (!c.Degraded() || short) && request.CursorFailures < FailureRetries {
+		return FailureOutcome{Retry: true}, nil
 	}
-	if !c.Degraded() && request.CursorFailures < FailureRetries {
-		return RetryFailure, 0
+	c.Pages += 1 + request.CursorFailures
+	if !c.Degraded() || short || c.Pages >= maxPages {
+		c.Probe = status
+		return FailureOutcome{}, nil
 	}
-	report.Requests++
-	c.Pages++
-	status, err := probe()
+	return c.narrowAfterFailure(request, floor, maxPages)
+}
+
+// ProbeResult reacts to the repository check scheduled by ListingFailed, given
+// the check's HTTP status, if any, and error. A repository that answers has a
+// failure of its own, so its range is narrowed. A check that fails means the
+// forge is down: the failure is retried and no gap is written.
+func (c *Cursor) ProbeResult(
+	request event.PageRequest, floor time.Time, maxPages int, status int, probeErr error,
+) (FailureOutcome, error) {
 	switch {
-	case err == nil:
-		return NarrowFailure, 0
+	case probeErr == nil:
+		c.Probe = 0
+		c.Pages++
+		return c.narrowAfterFailure(request, floor, maxPages)
 	case Unavailable(status):
-		return SkipUnavailable, status
+		return FailureOutcome{Unavailable: true}, nil
 	default:
-		return RetryFailure, 0
+		return FailureOutcome{Retry: true}, nil
 	}
 }
 
-// NextFailureRecordsGap reports whether another server failure would record a
-// gap for a degraded repository, either for a short range or for the page
-// budget. Connectors confirm the repository still answers before that, so a
-// forge outage during narrowing writes no gap.
-func (c Cursor) NextFailureRecordsGap(maxPages int) bool {
-	if !c.Degraded() {
-		return false
+func (c *Cursor) narrowAfterFailure(request event.PageRequest, floor time.Time, maxPages int) (FailureOutcome, error) {
+	gap, remaining, err := c.Narrow(request, floor)
+	if err != nil {
+		return FailureOutcome{}, err
 	}
-	return c.Ranges[0].To.Sub(c.Ranges[0].From) <= narrowestRange || c.Pages+1 >= maxPages
-}
-
-// FailureAction names the outcome of NarrowAfterFailure for operator logs.
-func FailureAction(gaps []event.Gap, finished bool) string {
+	var outcome FailureOutcome
+	if gap != nil {
+		outcome.Gaps = append(outcome.Gaps, *gap)
+	}
 	switch {
-	case finished:
-		return "gave up: server errors"
-	case len(gaps) > 0:
-		return "skipped date range: server errors"
-	default:
-		return "narrowed date range: server errors"
+	case !remaining:
+		outcome.Finished = true
+	case c.Pages >= maxPages:
+		limit, err := CoverageGap(request, floor, pageLimitGapReason, true)
+		if err != nil {
+			return FailureOutcome{}, err
+		}
+		outcome.Gaps = append(outcome.Gaps, limit)
+		outcome.Finished = true
 	}
+	switch {
+	case outcome.Finished:
+		outcome.Action = "gave up: server errors"
+	case gap != nil:
+		outcome.Action = "skipped date range: server errors"
+	default:
+		outcome.Action = "narrowed date range: server errors"
+	}
+	return outcome, nil
 }
 
 // FinishRange moves a degraded repository to its next pending range after the

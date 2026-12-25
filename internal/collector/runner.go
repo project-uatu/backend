@@ -30,7 +30,7 @@ type durableWork interface {
 	RenewCollectionLease(context.Context, store.JobClaim, time.Duration) error
 	PersistCollectionPage(context.Context, store.JobClaim, event.Page, event.FetchReport, bool, int, uuid.UUID) (bool, error)
 	DeferCollectionJob(context.Context, store.JobClaim, time.Time) error
-	RetryCollectionJob(context.Context, store.JobClaim, error, time.Time) error
+	RetryCollectionJob(context.Context, store.JobClaim, error, time.Time, bool) error
 	FailCollectionJob(context.Context, store.JobClaim, string) error
 	ReleaseCollectionJob(context.Context, store.JobClaim) error
 	ClaimNormalizationJob(context.Context, string, int, time.Duration) (store.NormalizationClaim, bool, error)
@@ -338,7 +338,7 @@ func (r *Runner) processCollection(ctx context.Context, claim store.JobClaim) er
 				report.RateLimitResetAt != nil && report.RateLimitResetAt.After(retryAt) {
 				retryAt = *report.RateLimitResetAt
 			}
-			retryErr := r.store.RetryCollectionJob(ctx, claim, sanitizeFetchError(fetchErr), retryAt)
+			retryErr := r.store.RetryCollectionJob(ctx, claim, sanitizeFetchError(fetchErr), retryAt, report.ServerFailure)
 			if retryErr != nil {
 				return errors.Join(fetchErr, retryErr)
 			}

@@ -42,7 +42,7 @@ type CollectionJob struct {
 	DueAt           time.Time
 	Attempts        int
 	MaxAttempts     int
-	// CursorFailures counts consecutive failed fetches at Cursor.
+	// CursorFailures counts consecutive commit-listing server failures at Cursor.
 	CursorFailures int
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
@@ -586,7 +586,7 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 	err = tx.QueryRow(ctx, `
 		SELECT id, person_id, forge_instance_id, source_key, scan_mode, onboarding_login,
 		       window_start, window_end, cursor, due_at, attempts, max_attempts, sync_run_id,
-		       cursor_failures
+		       CASE WHEN cursor_failures_at = md5(cursor) THEN cursor_failures ELSE 0 END
 		FROM jobs
 		WHERE ((status = 'queued' AND GREATEST(due_at, COALESCE(retry_at, due_at),
 		                                       COALESCE(rate_limit_reset_at, due_at)) <= now()
@@ -1043,8 +1043,12 @@ func enqueueCommitScanTx(ctx context.Context, tx pgx.Tx, claim JobClaim) error {
 }
 
 // RetryCollectionJob releases a claimed job for a bounded retry or marks it
-// failed after its configured attempt limit.
-func (s *Store) RetryCollectionJob(ctx context.Context, claim JobClaim, cause error, retryAt time.Time) (retryErr error) {
+// failed after its configured attempt limit. serverFailure marks a forge-side
+// error on a commit listing; only consecutive ones at the same cursor are
+// counted as cursor failures.
+func (s *Store) RetryCollectionJob(
+	ctx context.Context, claim JobClaim, cause error, retryAt time.Time, serverFailure bool,
+) (retryErr error) {
 	if cause == nil {
 		return errors.New("collection retry requires a cause")
 	}
@@ -1069,9 +1073,15 @@ func (s *Store) RetryCollectionJob(ctx context.Context, claim JobClaim, cause er
 		SET status = $3, retry_at = CASE WHEN $3 = 'queued' THEN $4::timestamptz ELSE NULL END,
 		    rate_limit_reset_at = CASE WHEN $3 = 'queued' THEN $4::timestamptz ELSE NULL END,
 		    lease_owner = '', lease_expires_at = NULL, fencing_token = NULL,
-		    last_error = $5, cursor_failures = cursor_failures + 1, updated_at = now()
+		    last_error = $5,
+		    cursor_failures = CASE
+		        WHEN NOT $6 THEN 0
+		        WHEN cursor_failures_at = md5(cursor) THEN cursor_failures + 1
+		        ELSE 1
+		    END,
+		    cursor_failures_at = md5(cursor), updated_at = now()
 		WHERE id = $1 AND status = 'running' AND fencing_token = $2`,
-		claim.ID, claim.Token, status, retryAt.UTC(), cause.Error())
+		claim.ID, claim.Token, status, retryAt.UTC(), cause.Error(), serverFailure)
 	if err != nil {
 		return fmt.Errorf("retry collection job: %w", err)
 	}
@@ -1377,9 +1387,7 @@ func advanceCollectionCursor(ctx context.Context, tx pgx.Tx, claim JobClaim, cur
 		return fmt.Errorf("advance collection checkpoint: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE jobs
-		SET cursor_failures = CASE WHEN cursor = $3 THEN cursor_failures ELSE 0 END,
-		    cursor = $3, updated_at = now()
+		UPDATE jobs SET cursor = $3, updated_at = now()
 		WHERE id = $1 AND fencing_token = $2`, claim.ID, claim.Token, cursor); err != nil {
 		return fmt.Errorf("advance collection job cursor: %w", err)
 	}

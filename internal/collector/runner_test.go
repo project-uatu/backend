@@ -28,6 +28,7 @@ type runnerStore struct {
 	retryCause              error
 	retryAt                 time.Time
 	retryErr                error
+	retryServerFailure      bool
 	deferredAt              time.Time
 	failedReason            string
 	failCalls               int
@@ -99,8 +100,8 @@ func (s *runnerStore) PersistCollectionPage(_ context.Context, claim store.JobCl
 	return successful && page.Done, nil
 }
 
-func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time) error {
-	s.retryCause, s.retryAt = cause, retryAt
+func (s *runnerStore) RetryCollectionJob(_ context.Context, _ store.JobClaim, cause error, retryAt time.Time, serverFailure bool) error {
+	s.retryCause, s.retryAt, s.retryServerFailure = cause, retryAt, serverFailure
 	return s.retryErr
 }
 
@@ -344,6 +345,34 @@ func TestRunner_RunOnce_passesCursorFailuresAndLogsSkippedRepositories(t *testin
 	}
 	if strings.Contains(string(stored), "org/failing") {
 		t.Errorf("stored report %s names the repository", stored)
+	}
+}
+
+func TestRunner_RunOnce_reportsOnlyServerFailuresAsCursorFailures(t *testing.T) {
+	for _, serverFailure := range []bool{true, false} {
+		storeStub := &runnerStore{collectionClaim: &store.JobClaim{
+			CollectionJob: store.CollectionJob{
+				ID: uuid.New(), PersonID: uuid.New(), ForgeInstanceID: uuid.New(), SourceKey: "test",
+				ScanMode: "backfill", Window: event.Window{To: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)},
+			},
+			Token: uuid.New(), SyncRunID: uuid.New(),
+		}, quota: store.QuotaReservation{Granted: true, ID: uuid.New()}}
+		connector := &pageConnector{
+			source: "test", bucket: "test:shared",
+			fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
+				return event.Page{}, event.FetchReport{ServerFailure: serverFailure}, errors.New("upstream failed")
+			},
+		}
+		runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
+			return nil, nil
+		}))
+		if _, err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatalf("RunOnce() error = %v", err)
+		}
+		if storeStub.retryCause == nil || storeStub.retryServerFailure != serverFailure {
+			t.Errorf("retry cause = %v, server failure = %t; want a retry with server failure %t",
+				storeStub.retryCause, storeStub.retryServerFailure, serverFailure)
+		}
 	}
 }
 

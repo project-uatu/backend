@@ -116,6 +116,23 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		}
 		return event.Page{NextCursor: next}, report, nil
 	}
+	if cursor.Probe != 0 {
+		// An earlier listing failed. Check the repository itself, as a page of
+		// its own, before that failure may narrow the range or become a gap.
+		listingStatus, window := cursor.Probe, cursor.Window(request)
+		probeStatus, probeErr := c.probeRepository(ctx, owner, name, &report)
+		outcome, err := cursor.ProbeResult(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, probeStatus, probeErr)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		if outcome.Retry {
+			return event.Page{}, report, fmt.Errorf("check GitHub repository after server errors: %w", probeErr)
+		}
+		if outcome.Unavailable {
+			listingStatus = probeStatus
+		}
+		return c.finishFailure(request, repository, &cursor, outcome, listingStatus, window, report, len(repositories))
+	}
 	filters := commit.GitHubAuthorFilters(request)
 	if cursor.AuthorFilter >= len(filters) {
 		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -164,41 +181,14 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		page, pageErr := commitPage(nil, cursor, len(repositories))
 		return page, report, pageErr
 	}
-	decision, probeStatus := commit.RetryFailure, 0
 	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
-		decision, probeStatus = cursor.DecideFailure(request, c.maxPages, &report, func() (int, error) {
-			return c.probeRepository(ctx, owner, name, &report)
-		})
-	}
-	if decision == commit.SkipUnavailable {
-		gap, gapErr := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
-			"repository is unavailable", true)
-		if gapErr != nil {
-			return event.Page{}, report, gapErr
+		outcome, failureErr := cursor.ListingFailed(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, &report, statusErr.StatusCode)
+		if failureErr != nil {
+			return event.Page{}, report, failureErr
 		}
-		report.Gaps = append(report.Gaps, gap)
-		report.Skips = append(report.Skips, event.RepositorySkip{
-			Repository: repository, Action: "skipped: unavailable", Status: probeStatus, Window: window,
-		})
-		advanceRepository(&cursor)
-		page, pageErr := commitPage(nil, cursor, len(repositories))
-		return page, report, pageErr
-	}
-	if decision == commit.NarrowFailure {
-		gaps, finished, narrowErr := cursor.NarrowAfterFailure(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages)
-		if narrowErr != nil {
-			return event.Page{}, report, narrowErr
+		if !outcome.Retry {
+			return c.finishFailure(request, repository, &cursor, outcome, statusErr.StatusCode, window, report, len(repositories))
 		}
-		report.Gaps = append(report.Gaps, gaps...)
-		report.Skips = append(report.Skips, event.RepositorySkip{
-			Repository: repository, Action: commit.FailureAction(gaps, finished),
-			Status: statusErr.StatusCode, Window: window,
-		})
-		if finished {
-			advanceRepository(&cursor)
-		}
-		page, pageErr := commitPage(nil, cursor, len(repositories))
-		return page, report, pageErr
 	}
 	if err != nil {
 		return event.Page{}, report, fmt.Errorf("list GitHub commits: %w", err)
@@ -360,6 +350,7 @@ func advanceRepository(cursor *commit.Cursor) {
 	cursor.RepositoryID = 0
 	cursor.Verified = false
 	cursor.Ranges = nil
+	cursor.Probe = 0
 }
 
 func commitPage(events []event.RawEvent, cursor commit.Cursor, repositoryCount int) (event.Page, error) {
@@ -385,4 +376,36 @@ func (c *CommitConnector) probeRepository(ctx context.Context, owner, name strin
 		return statusErr.StatusCode, err
 	}
 	return 0, err
+}
+
+// finishFailure applies the outcome of a failed commit listing, or of the
+// repository check that followed it, and returns an empty page.
+func (c *CommitConnector) finishFailure(
+	request event.PageRequest, repository string, cursor *commit.Cursor, outcome commit.FailureOutcome,
+	status int, window event.Window, report event.FetchReport, repositoryCount int,
+) (event.Page, event.FetchReport, error) {
+	if outcome.Unavailable {
+		gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), "repository is unavailable", true)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		report.Gaps = append(report.Gaps, gap)
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: "skipped: unavailable", Status: status, Window: window,
+		})
+		advanceRepository(cursor)
+		page, err := commitPage(nil, *cursor, repositoryCount)
+		return page, report, err
+	}
+	report.Gaps = append(report.Gaps, outcome.Gaps...)
+	if outcome.Action != "" {
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: outcome.Action, Status: status, Window: window,
+		})
+	}
+	if outcome.Finished {
+		advanceRepository(cursor)
+	}
+	page, err := commitPage(nil, *cursor, repositoryCount)
+	return page, report, err
 }

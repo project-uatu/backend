@@ -117,6 +117,23 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		}
 		return event.Page{NextCursor: next}, report, nil
 	}
+	if cursor.Probe != 0 {
+		// An earlier listing failed. Check the repository itself, as a page of
+		// its own, before that failure may narrow the range or become a gap.
+		listingStatus, window := cursor.Probe, cursor.Window(request)
+		probeStatus, probeErr := c.probeRepository(ctx, owner, name, &report)
+		outcome, err := cursor.ProbeResult(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, probeStatus, probeErr)
+		if err != nil {
+			return event.Page{}, report, err
+		}
+		if outcome.Retry {
+			return event.Page{}, report, fmt.Errorf("check Codeberg repository after server errors: %w", probeErr)
+		}
+		if outcome.Unavailable {
+			listingStatus = probeStatus
+		}
+		return c.finishFailure(request, repository, &cursor, outcome, listingStatus, window, report, len(repositories))
+	}
 	query := url.Values{
 		"page":  {strconv.Itoa(cursor.Page)},
 		"limit": {strconv.Itoa(commit.PageSize)},
@@ -141,33 +158,14 @@ func (c *CommitConnector) FetchPage(ctx context.Context, request event.PageReque
 		advanceForgejoCommitRepository(&cursor)
 		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
 	}
-	decision, probeStatus := commit.RetryFailure, 0
 	if errors.As(err, &statusErr) && commit.ServerFailure(statusErr.StatusCode) {
-		decision, probeStatus = cursor.DecideFailure(request, c.maxPages, &report, func() (int, error) {
-			return c.probeRepository(ctx, owner, name, &report)
-		})
-	}
-	if decision == commit.SkipUnavailable {
-		if err := appendForgejoCommitGap(request, &report, repository, probeStatus); err != nil {
-			return event.Page{}, report, err
+		outcome, failureErr := cursor.ListingFailed(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages, &report, statusErr.StatusCode)
+		if failureErr != nil {
+			return event.Page{}, report, failureErr
 		}
-		advanceForgejoCommitRepository(&cursor)
-		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
-	}
-	if decision == commit.NarrowFailure {
-		gaps, finished, err := cursor.NarrowAfterFailure(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC), c.maxPages)
-		if err != nil {
-			return event.Page{}, report, err
+		if !outcome.Retry {
+			return c.finishFailure(request, repository, &cursor, outcome, statusErr.StatusCode, window, report, len(repositories))
 		}
-		report.Gaps = append(report.Gaps, gaps...)
-		report.Skips = append(report.Skips, event.RepositorySkip{
-			Repository: repository, Action: commit.FailureAction(gaps, finished),
-			Status: statusErr.StatusCode, Window: window,
-		})
-		if finished {
-			advanceForgejoCommitRepository(&cursor)
-		}
-		return finishForgejoCommitPage(nil, cursor, len(repositories), report)
 	}
 	if err != nil {
 		return event.Page{}, report, fmt.Errorf("list Codeberg commits: %w", err)
@@ -324,6 +322,7 @@ func advanceForgejoCommitRepository(cursor *commit.Cursor) {
 	cursor.RepositoryID = 0
 	cursor.Verified = false
 	cursor.Ranges = nil
+	cursor.Probe = 0
 }
 
 func finishForgejoCommitPage(
@@ -351,4 +350,29 @@ func (c *CommitConnector) probeRepository(ctx context.Context, owner, name strin
 		return statusErr.StatusCode, err
 	}
 	return 0, err
+}
+
+// finishFailure applies the outcome of a failed commit listing, or of the
+// repository check that followed it, and returns an empty page.
+func (c *CommitConnector) finishFailure(
+	request event.PageRequest, repository string, cursor *commit.Cursor, outcome commit.FailureOutcome,
+	status int, window event.Window, report event.FetchReport, repositoryCount int,
+) (event.Page, event.FetchReport, error) {
+	if outcome.Unavailable {
+		if err := appendForgejoCommitGap(request, &report, repository, status); err != nil {
+			return event.Page{}, report, err
+		}
+		advanceForgejoCommitRepository(cursor)
+		return finishForgejoCommitPage(nil, *cursor, repositoryCount, report)
+	}
+	report.Gaps = append(report.Gaps, outcome.Gaps...)
+	if outcome.Action != "" {
+		report.Skips = append(report.Skips, event.RepositorySkip{
+			Repository: repository, Action: outcome.Action, Status: status, Window: window,
+		})
+	}
+	if outcome.Finished {
+		advanceForgejoCommitRepository(cursor)
+	}
+	return finishForgejoCommitPage(nil, *cursor, repositoryCount, report)
 }

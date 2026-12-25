@@ -52,7 +52,8 @@ type PageRequest struct {
 	Window            Window
 	Cursor            string
 	PageSize          int
-	// CursorFailures counts consecutive failed fetches at Cursor.
+	// CursorFailures counts consecutive fetches at Cursor that failed with a
+	// forge-side error on a commit listing.
 	CursorFailures int
 }
 
@@ -111,6 +112,9 @@ type FetchReport struct {
 	// Skips are logged for operators and never stored, because they name
 	// repositories.
 	Skips []RepositorySkip `json:"-"`
+	// ServerFailure marks a fetch that failed with a forge-side error on a
+	// commit listing. Only these count toward PageRequest.CursorFailures.
+	ServerFailure bool `json:"-"`
 }
 
 // RepositorySkip describes a repository that a connector skipped, narrowed or

@@ -123,7 +123,7 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 		t.Errorf("persisted contribution counts = %+v, want separate daily aggregate", counts)
 	}
 
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"), time.Now().Add(-time.Second)); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"), time.Now().Add(-time.Second), true); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	if _, err := s.EnqueueCollectionJob(ctx, CollectionJobInput{
@@ -146,12 +146,33 @@ func TestStore_collectionPagesPreserveDataAndAdvanceCoverage(t *testing.T) {
 		event.FetchReport{}, true, 1, uuid.Nil); err != nil {
 		t.Fatalf("PersistCollectionPage(after retry): %v", err)
 	}
-	var cursorFailures int
-	if err := s.db.QueryRow(ctx, `SELECT cursor_failures FROM jobs WHERE id = $1`, claim.ID).Scan(&cursorFailures); err != nil {
+	claim.CursorFailures = -1
+	if err := s.db.QueryRow(ctx, `
+		SELECT CASE WHEN cursor_failures_at = md5(cursor) THEN cursor_failures ELSE 0 END
+		FROM jobs WHERE id = $1`, claim.ID).Scan(&claim.CursorFailures); err != nil {
 		t.Fatalf("load cursor failures: %v", err)
 	}
-	if cursorFailures != 0 {
-		t.Errorf("cursor failures = %d, want 0 once the cursor advanced", cursorFailures)
+	// The count belongs to one cursor: it lapses when the cursor advances and
+	// when a fetch fails for any other reason.
+	for _, step := range []struct {
+		serverFailure bool
+		want          int
+	}{{true, 1}, {true, 2}, {false, 0}} {
+		if step.want == 1 && claim.CursorFailures != 0 {
+			t.Errorf("cursor failures after the cursor advanced = %d, want 0", claim.CursorFailures)
+		}
+		if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary fetch failure"),
+			time.Now().Add(-time.Second), step.serverFailure); err != nil {
+			t.Fatalf("RetryCollectionJob(server failure %t): %v", step.serverFailure, err)
+		}
+		claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
+		if err != nil || !found {
+			t.Fatalf("ClaimCollectionJob(after retry) = found %t, err %v; want true, nil", found, err)
+		}
+		if claim.CursorFailures != step.want {
+			t.Errorf("cursor failures after retry (server failure %t) = %d, want %d",
+				step.serverFailure, claim.CursorFailures, step.want)
+		}
 	}
 	if done, err := s.PersistCollectionPage(ctx, claim, event.Page{Done: true},
 		event.FetchReport{CoverageScope: "public repository activity"}, true, 1, uuid.Nil); err != nil || !done {
@@ -218,7 +239,7 @@ func TestStore_scanGapsSurviveRetriesAndPreventCompletion(t *testing.T) {
 		event.FetchReport{Gaps: []event.Gap{gap}}, true, 1, uuid.Nil); err != nil {
 		t.Fatalf("PersistCollectionPage(first): %v", err)
 	}
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second)); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), false); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
@@ -545,7 +566,7 @@ func TestStore_releaseCollectionJobAtAttemptCap(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("ClaimCollectionJob(first) = found %t, err %v; want true, nil", found, err)
 	}
-	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second)); err != nil {
+	if err := s.RetryCollectionJob(ctx, claim, errors.New("temporary failure"), time.Now().Add(-time.Second), false); err != nil {
 		t.Fatalf("RetryCollectionJob: %v", err)
 	}
 	claim, found, err = s.ClaimCollectionJob(ctx, "worker-two", time.Minute)
