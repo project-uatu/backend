@@ -899,20 +899,20 @@ func testDatabase(t *testing.T) (Options, func()) {
 	parsed.RawQuery = query.Encode()
 
 	return Options{
-		URL:            parsed.String(),
-		SSLMode:        "verify-full",
-		MinConns:       0,
-		MaxConns:       4,
-		ConnectTimeout: 5 * time.Second,
-	}, func() {
-		if _, err := admin.Exec(context.Background(),
-			"DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); err != nil {
-			t.Errorf("drop isolated test schema: %v", err)
+			URL:            parsed.String(),
+			SSLMode:        "verify-full",
+			MinConns:       0,
+			MaxConns:       4,
+			ConnectTimeout: 5 * time.Second,
+		}, func() {
+			if _, err := admin.Exec(context.Background(),
+				"DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); err != nil {
+				t.Errorf("drop isolated test schema: %v", err)
+			}
+			if err := admin.Close(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("close test database connection: %v", err)
+			}
 		}
-		if err := admin.Close(context.Background()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-			t.Errorf("close test database connection: %v", err)
-		}
-	}
 }
 
 func TestOpen_rejectsMalformedURLWithoutLeakingCredentials(t *testing.T) {
