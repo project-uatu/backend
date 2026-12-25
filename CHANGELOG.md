@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.1](https://github.com/project-uatu/backend/compare/v0.3.0...v0.3.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** update golang.org/x/text to v0.41.0 ([#43](https://github.com/project-uatu/backend/issues/43)) ([afb585b](https://github.com/project-uatu/backend/commit/afb585bae8c779d1b30cc438983a47f53731fdb0))
+* **forgehttp:** keep forge tokens and request urls from leaking ([#44](https://github.com/project-uatu/backend/issues/44)) ([9508fb8](https://github.com/project-uatu/backend/commit/9508fb81030170980fdfc0a535a91105302c744e))
+* **github:** stop release scans at the 10,000 release limit ([#50](https://github.com/project-uatu/backend/issues/50)) ([89d235a](https://github.com/project-uatu/backend/commit/89d235a9d93b6690fa8cd23341d1b074b6b34a91))
+* **gitlab:** fail on approval event errors other than 403 and 404 ([#45](https://github.com/project-uatu/backend/issues/45)) ([e8d0de0](https://github.com/project-uatu/backend/commit/e8d0de0b5c818dbc379df657bd40a61f9d809b6a))
+* remove repository names from coverage gap reasons ([#48](https://github.com/project-uatu/backend/issues/48)) ([827560d](https://github.com/project-uatu/backend/commit/827560dd1556af1f61993dc07f82b8366e1d1b11))
+* remove repository names from the remaining gap reasons ([#51](https://github.com/project-uatu/backend/issues/51)) ([5138207](https://github.com/project-uatu/backend/commit/51382075841cc27537d99d4b398e6b631db8e518))
+
 ## [0.3.0](https://github.com/project-uatu/backend/compare/v0.2.0...v0.3.0) (2026-12-25)
 
 
