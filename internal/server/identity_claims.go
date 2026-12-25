@@ -18,6 +18,7 @@ type identityClaimSubmissionRequest struct {
 	Value       string         `json:"value"`
 	Forge       string         `json:"forge,omitempty"`
 	Disposition string         `json:"disposition,omitempty"`
+	ReviewedBy  string         `json:"reviewed_by,omitempty"`
 	Evidence    map[string]any `json:"evidence,omitempty"`
 }
 
@@ -57,9 +58,21 @@ func identityClaimSubmissionHandler(s apiStore, logger apiLogger) http.HandlerFu
 			disposition = "proposed"
 		}
 		switch disposition {
-		case "proposed", "rejected", "conflict":
+		case "proposed", "rejected", "conflict", "accepted":
 		default:
-			writeError(w, r, logger, http.StatusBadRequest, "disposition must be proposed, rejected or conflict")
+			writeError(w, r, logger, http.StatusBadRequest, "disposition must be proposed, rejected, conflict or accepted")
+			return
+		}
+		method := "api_claim"
+		reviewedBy := ""
+		if disposition == "accepted" {
+			if input.ReviewedBy == "" {
+				writeError(w, r, logger, http.StatusBadRequest, "accepted claims require reviewed_by")
+				return
+			}
+			method, reviewedBy = "manual", input.ReviewedBy
+		} else if input.ReviewedBy != "" {
+			writeError(w, r, logger, http.StatusBadRequest, "reviewed_by is only valid for accepted claims")
 			return
 		}
 
@@ -133,7 +146,7 @@ func identityClaimSubmissionHandler(s apiStore, logger apiLogger) http.HandlerFu
 			IdentityKey: store.IdentityKey{
 				Kind: string(kind), Value: value, Normalized: normalized, ForgeInstanceID: forgeInstanceID,
 			},
-			PersonID: personID, Method: "api_claim", AssertedBy: "api",
+			PersonID: personID, Method: method, AssertedBy: "api", ReviewedBy: reviewedBy,
 			Evidence: evidenceJSON, Disposition: disposition,
 		}
 		result, replayed, err := s.ExecuteIdentityClaimSubmission(r.Context(), store.IdentityClaimSubmissionInput{

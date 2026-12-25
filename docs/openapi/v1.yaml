@@ -123,8 +123,8 @@ paths:
       summary: Submit a non-mutating identity claim or conflict record
       description: >
         Records proposed, rejected or conflict evidence without changing the
-        current identity assignment. Accepted claims and renames require the
-        generation-aware re-normalization contract in ADR 0017.
+        current identity assignment. Accepted claims require manual review and
+        queue a new normalization generation under ADR 0017.
       parameters:
         - $ref: "#/components/parameters/personID"
         - name: Idempotency-Key
@@ -545,8 +545,11 @@ components:
           description: Forge host for login and account_id claims; must be omitted for global email claims.
         disposition:
           type: string
-          enum: [proposed, rejected, conflict]
+          enum: [proposed, rejected, conflict, accepted]
           default: proposed
+        reviewed_by:
+          type: string
+          description: Required for accepted claims; identifies the reviewer.
         evidence:
           type: object
           additionalProperties: true
@@ -566,10 +569,14 @@ components:
           format: uuid
         disposition:
           type: string
-          enum: [proposed, rejected, conflict]
+          enum: [proposed, rejected, conflict, accepted]
         asserted_at:
           type: string
           format: date-time
+        normalizer_version:
+          type: integer
+          minimum: 1
+          description: Present for accepted claims; identifies the normalization generation queued for re-normalization.
     IdentityClaimResponse:
       type: object
       required: [data]
