@@ -34,14 +34,8 @@ func identityClaimSubmissionHandler(s apiStore, logger apiLogger) http.HandlerFu
 		if _, ok := requirePerson(w, r, s, logger, personID); !ok {
 			return
 		}
-		keys := r.Header.Values("Idempotency-Key")
-		if len(keys) != 1 {
-			writeError(w, r, logger, http.StatusBadRequest, "exactly one Idempotency-Key is required")
-			return
-		}
-		key := keys[0]
-		if strings.TrimSpace(key) != key || strings.ContainsRune(key, '\x00') || len(key) < 1 || len(key) > 200 {
-			writeError(w, r, logger, http.StatusBadRequest, "Idempotency-Key must contain 1 to 200 bytes")
+		key, ok := requestedIdempotencyKey(w, r, logger)
+		if !ok {
 			return
 		}
 		var input identityClaimSubmissionRequest

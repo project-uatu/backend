@@ -173,6 +173,61 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/rename:
+    post:
+      operationId: renameIdentity
+      summary: Rename a login for an existing source account
+      description: >
+        Requires the immutable forge account ID. Preserves the old login as an
+        audited alias and queues generation-aware re-normalization under ADR 0017.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityRenameRequest"
+      responses:
+        "201":
+          description: Identity rename recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityRenameResponse"
+        "200":
+          description: Identity rename replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityRenameResponse"
+        "400":
+          description: Invalid rename request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Person, forge or source account not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Identity or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/sync:
     post:
       operationId: requestPersonSync
@@ -528,6 +583,52 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    IdentityRenameRequest:
+      type: object
+      additionalProperties: false
+      required: [account_id, login]
+      properties:
+        forge:
+          type: string
+          description: Forge host; defaults to github.com.
+        account_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        login:
+          type: string
+          minLength: 1
+          maxLength: 255
+    IdentityRename:
+      type: object
+      additionalProperties: false
+      required: [operation_id, person_id, new_claim_id, normalizer_version]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        person_id:
+          type: string
+          format: uuid
+        old_claim_id:
+          type: string
+          format: uuid
+        alias_claim_id:
+          type: string
+          format: uuid
+          description: Accepted claim preserving the old login as an alias.
+        new_claim_id:
+          type: string
+          format: uuid
+        normalizer_version:
+          type: integer
+          minimum: 1
+    IdentityRenameResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IdentityRename"
     IdentityClaimSubmission:
       type: object
       additionalProperties: false

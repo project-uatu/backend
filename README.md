@@ -113,7 +113,9 @@ same person and forge. Repeating the same request returns the original job.
 evidence without changing current assignments. It requires an `Idempotency-Key`
 and returns the original safe result on replay. Accepted claims require
 `reviewed_by` and queue generation-aware re-normalization under ADR 0017.
-Renames are not exposed yet and will use the same generation contract.
+`POST /v1/persons/{id}/rename` renames an existing source account by immutable
+account ID, preserves the old login as an audited alias, and queues the same
+generation-aware re-normalization. It also requires an `Idempotency-Key`.
 Unsupported methods return `405` with an `Allow` header.
 
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
