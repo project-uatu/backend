@@ -67,8 +67,8 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
    runner retries with its existing backoff.
 2. On the next failure the connector checks the repository's metadata endpoint,
    which it already uses for verification.
-   - If that also fails with a `5xx`, the host is treated as unhealthy. The
-     error is returned, and no gap is written.
+   - If that also fails, the host is treated as unhealthy. The error is
+     returned, and no gap is written.
    - If it succeeds, the failure is specific to the commit listing and the
      repository is marked degraded in the cursor.
 3. For a degraded repository the connector halves the date range and scans the
@@ -79,6 +79,10 @@ and Forgejo commit connectors, and to the statuses `500`, `502`, `503` and
 5. Requests for a repository, including failed ones, count against the existing
    page budget (`UATU_COMMIT_MAX_PAGES`). Reaching it ends the repository with
    the existing page-limit gap.
+6. Before a failure records a gap under rule 4 or 5, the connector checks the
+   metadata endpoint again. If that fails, the error is returned for a retry
+   and no gap is written, so an outage that starts during narrowing leaves no
+   false gap.
 
 The cursor stores the pending ranges, so a restart resumes where it stopped. It
 does not store repository paths.
@@ -100,7 +104,10 @@ does not store repository paths.
 - A boundary gap is not retried by later incremental scans. Commits in a range
   the host could not serve stay missing until a new backfill.
 - A degraded repository needs more requests, bounded by the page budget.
-- The metadata check adds one request per degraded repository.
+- The metadata check adds one request when a repository becomes degraded and
+  one before each gap. These share a page with the failed listing, so they are
+  not reserved against the quota bucket; this is an exception to the
+  one-request-per-page rule in ADR 0010.
 - Operator logs contain names of public repositories next to a job. Log access
   and retention need the same care as other operational data.
 - Schema: one integer column on `jobs`. Workers on the previous release ignore
@@ -113,7 +120,8 @@ does not store repository paths.
 - A `5xx` that clears within two retries leaves no gap.
 - A long range that fails while shorter ranges succeed yields the commits from
   the shorter ranges, and a gap only for ranges that still fail.
-- A host-wide `5xx`, including the metadata endpoint, writes no gap.
+- A host-wide `5xx`, including the metadata endpoint, writes no gap, whether
+  it starts before or during narrowing.
 - Narrowing stays within the page budget and the host quota, and resumes after
   a restart.
 - `cursor_failures` increments on retry and resets when the cursor advances.
