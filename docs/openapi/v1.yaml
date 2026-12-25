@@ -149,6 +149,41 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/jobs:
+    get:
+      operationId: listJobs
+      summary: List the latest collection job of each person, forge and source
+      description: >
+        Returns at most one job per person, forge and source: the queued or
+        running job if there is one, otherwise the most recently created job.
+        Items are ordered running, queued, failed, then the rest, and within
+        each group by updated_at descending. Jobs change while collection
+        runs, so an item can move, repeat or be missed between pages. Returns
+        503 when the query takes longer than five seconds.
+      parameters:
+        - name: person_id
+          in: query
+          description: Limits the list and the totals to one person. An unknown person returns 404.
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Limits the items, but not the totals, to one status.
+          schema:
+            type: string
+            enum: [queued, running, succeeded, failed, canceled]
+        - $ref: "#/components/parameters/limit100"
+        - $ref: "#/components/parameters/cursor"
+      responses:
+        "200":
+          description: Job page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobPage"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/jobs/{id}:
     get:
       operationId: getJob
@@ -571,6 +606,93 @@ components:
         updated_at:
           type: string
           format: date-time
+          description: Changes whenever the collector saves a page, so it shows when progress was last made.
+        forge:
+          type: string
+          description: >
+            Forge hostname, for example github.com. Always present when a job
+            is read; the job returned while a person is created can lack it.
+        display_name:
+          type: string
+          description: The person's display name; omitted when empty.
+        scan_mode:
+          type: string
+          enum: [backfill, incremental]
+          description: >
+            backfill is a first or full collection, incremental a routine
+            update. Always present when a job is read.
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: >
+            When a queued job can run again. Present only while that time is in
+            the future; a queued job without it is due and waiting for a
+            collector.
+        waiting_for:
+          type: string
+          enum: [retry, rate_limit]
+          description: >
+            Why the job waits until next_attempt_at. Omitted when the reason is
+            not known, for example for a job released by a collector from an
+            earlier release.
+        progress:
+          $ref: "#/components/schemas/JobProgress"
+    JobProgress:
+      type: object
+      description: >
+        The job's position as reported by the collector. Omitted when none was
+        reported for the job's current position. Never names a repository.
+      required: [stage]
+      properties:
+        stage:
+          type: string
+          enum: [account, contributions, releases, contribution_counts, commits]
+        completed:
+          type: integer
+          description: >
+            Present only together with total. For commit scans, the number of
+            repositories finished.
+        total:
+          type: integer
+          description: >
+            Present only when it is known and cannot shrink. For commit scans,
+            the number of repositories selected for the scan.
+    JobPage:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Job"
+        page:
+          allOf:
+            - $ref: "#/components/schemas/Page"
+            - type: object
+              required: [totals]
+              properties:
+                totals:
+                  description: >
+                    Number of listed jobs per status for the same person_id,
+                    ignoring status and paging.
+                  type: object
+                  required: [queued, running, succeeded, failed, canceled]
+                  properties:
+                    queued:
+                      type: integer
+                      format: int64
+                    running:
+                      type: integer
+                      format: int64
+                    succeeded:
+                      type: integer
+                      format: int64
+                    failed:
+                      type: integer
+                      format: int64
+                    canceled:
+                      type: integer
+                      format: int64
     JobResponse:
       type: object
       required: [data]

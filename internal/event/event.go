@@ -117,9 +117,31 @@ type FetchReport struct {
 	// Skips are logged for operators and never stored, because they name
 	// repositories.
 	Skips []RepositorySkip `json:"-"`
+	// Progress is the scan's position after this page, for the job list. It
+	// is stored on the job, not in the fetch report.
+	Progress *Progress `json:"-"`
 	// ServerFailure marks a fetch that failed with a forge-side error on a
 	// commit listing. Only these count toward PageRequest.CursorFailures.
 	ServerFailure bool `json:"-"`
+}
+
+// Progress stages. They are part of the API and must stay stable.
+const (
+	StageAccount            = "account"
+	StageContributions      = "contributions"
+	StageReleases           = "releases"
+	StageContributionCounts = "contribution_counts"
+	StageCommits            = "commits"
+)
+
+// Progress is where a scan stands after a page. It never names a repository.
+type Progress struct {
+	Stage string
+	// Completed and Total are set only when Counted is true: the total is
+	// known and cannot shrink.
+	Completed int
+	Total     int
+	Counted   bool
 }
 
 // RepositorySkip describes a repository that a connector skipped, narrowed or

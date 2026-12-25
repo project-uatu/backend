@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +44,53 @@ type APIJob struct {
 	MaxAttempts int
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// Forge is the forge hostname.
+	Forge       string
+	DisplayName *string
+	ScanMode    string
+	// NextAttemptAt is set for a queued job that cannot be claimed yet.
+	NextAttemptAt *time.Time
+	// WaitingFor is "retry" or "rate_limit" when the reason for NextAttemptAt
+	// is known, and empty otherwise.
+	WaitingFor string
+	// Progress is nil when the collector reported none for the current cursor.
+	Progress *APIJobProgress
+}
+
+// APIJobProgress is a job's position as reported by its connector.
+type APIJobProgress struct {
+	Stage string
+	// Completed and Total are either both set or both nil.
+	Completed *int
+	Total     *int
+}
+
+// APIJobStatuses lists every job status in the order the job list reports them.
+var APIJobStatuses = []string{"running", "queued", "failed", "succeeded", "canceled"}
+
+// APIJobFilter selects a page of the latest job of each person, forge and source.
+type APIJobFilter struct {
+	// PersonID limits the list to one person when it is not uuid.Nil.
+	PersonID uuid.UUID
+	// Status limits the items, but not the totals, to one status when set.
+	Status string
+	Limit  int
+	After  *APIJobCursor
+}
+
+// APIJobCursor identifies the last row of a job list page.
+type APIJobCursor struct {
+	Rank      int
+	UpdatedAt time.Time
+	ID        uuid.UUID
+}
+
+// APIJobPage is one page of the job list with totals for the whole list.
+type APIJobPage struct {
+	Jobs    []APIJob
+	HasMore bool
+	// Totals counts the listed jobs per status, ignoring Status and paging.
+	Totals map[string]int64
 }
 
 // ActivityCursor identifies the last row in a deterministic timeline page.
@@ -600,22 +648,164 @@ func (s *Store) ProjectCountByPerson(ctx context.Context, personIDs []uuid.UUID)
 	return counts, nil
 }
 
+// apiJobClaimTime is when the collector may claim a queued job, as in
+// ClaimCollectionJob.
+const apiJobClaimTime = `GREATEST(j.due_at, COALESCE(j.retry_at, j.due_at), COALESCE(j.rate_limit_reset_at, j.due_at))`
+
+// apiJobColumns selects the public fields of job j with its person p and forge
+// instance fi. A waiting reason or progress that does not belong to the job's
+// current claim time or cursor was left by an earlier state and is hidden.
+const apiJobColumns = `
+	j.id, j.person_id, j.source_key, j.status, j.attempts, j.max_attempts, j.created_at, j.updated_at,
+	regexp_replace(fi.base_url, '^https?://', ''), p.display_name, j.scan_mode,
+	CASE WHEN j.status = 'queued' AND ` + apiJobClaimTime + ` > now() THEN ` + apiJobClaimTime + ` END,
+	CASE WHEN j.status = 'queued' AND ` + apiJobClaimTime + ` > now() AND j.wait_until = ` + apiJobClaimTime + `
+	     THEN j.wait_reason ELSE '' END,
+	CASE WHEN j.progress_at = md5(j.cursor) THEN j.progress_stage ELSE '' END,
+	j.progress_completed, j.progress_total`
+
+// latestJobs is a CTE chain ending in "latest": the newest job of each
+// person, forge and source, optionally for the one person in $1. A queued or
+// running job is always the newest of its source. The recursive part steps
+// through the distinct sources on jobs_latest_idx, so older jobs are not read.
+const latestJobs = `
+	WITH RECURSIVE sources AS (
+		(SELECT person_id, forge_instance_id, source_key FROM jobs
+		 WHERE $1::uuid IS NULL OR person_id = $1
+		 ORDER BY person_id, forge_instance_id, source_key LIMIT 1)
+		UNION ALL
+		SELECT next.person_id, next.forge_instance_id, next.source_key
+		FROM sources s
+		CROSS JOIN LATERAL (
+			SELECT person_id, forge_instance_id, source_key FROM jobs
+			WHERE (person_id, forge_instance_id, source_key) > (s.person_id, s.forge_instance_id, s.source_key)
+			  AND ($1::uuid IS NULL OR person_id = $1)
+			ORDER BY person_id, forge_instance_id, source_key LIMIT 1
+		) next
+	), latest AS (
+		SELECT newest.*,
+		       CASE newest.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END AS rank
+		FROM sources s
+		CROSS JOIN LATERAL (
+			SELECT * FROM jobs
+			WHERE person_id = s.person_id AND forge_instance_id = s.forge_instance_id AND source_key = s.source_key
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) newest
+	)`
+
+type apiJobScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAPIJob(row apiJobScanner) (APIJob, error) {
+	var job APIJob
+	var stage string
+	var completed, total *int
+	if err := row.Scan(&job.ID, &job.PersonID, &job.Source, &job.Status, &job.Attempts,
+		&job.MaxAttempts, &job.CreatedAt, &job.UpdatedAt, &job.Forge, &job.DisplayName, &job.ScanMode,
+		&job.NextAttemptAt, &job.WaitingFor, &stage, &completed, &total); err != nil {
+		return APIJob{}, err
+	}
+	job.CreatedAt, job.UpdatedAt = job.CreatedAt.UTC(), job.UpdatedAt.UTC()
+	if job.NextAttemptAt != nil {
+		next := job.NextAttemptAt.UTC()
+		job.NextAttemptAt = &next
+	}
+	if stage != "" {
+		job.Progress = &APIJobProgress{Stage: stage}
+		if completed != nil && total != nil {
+			job.Progress.Completed, job.Progress.Total = completed, total
+		}
+	}
+	return job, nil
+}
+
 // APIJobByID returns public status fields for one durable collection job.
 func (s *Store) APIJobByID(ctx context.Context, jobID uuid.UUID) (APIJob, error) {
-	var job APIJob
-	err := s.db.QueryRow(ctx, `
-		SELECT id, person_id, source_key, status, attempts, max_attempts, created_at, updated_at
-		FROM jobs WHERE id = $1`, jobID).
-		Scan(&job.ID, &job.PersonID, &job.Source, &job.Status, &job.Attempts,
-			&job.MaxAttempts, &job.CreatedAt, &job.UpdatedAt)
+	job, err := scanAPIJob(s.db.QueryRow(ctx, `
+		SELECT `+apiJobColumns+`
+		FROM jobs j
+		JOIN persons p ON p.id = j.person_id
+		JOIN forge_instances fi ON fi.id = j.forge_instance_id
+		WHERE j.id = $1`, jobID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return APIJob{}, fmt.Errorf("job %s: %w", jobID, ErrNotFound)
 	}
 	if err != nil {
 		return APIJob{}, fmt.Errorf("load API job: %w", err)
 	}
-	job.CreatedAt, job.UpdatedAt = job.CreatedAt.UTC(), job.UpdatedAt.UTC()
 	return job, nil
+}
+
+// ListAPIJobs returns the latest job of each person, forge and source, with
+// running, queued and failed jobs first, and totals per status.
+func (s *Store) ListAPIJobs(ctx context.Context, filter APIJobFilter) (APIJobPage, error) {
+	if filter.Limit < 1 || filter.Limit > 100 {
+		return APIJobPage{}, errors.New("job page limit must be between 1 and 100")
+	}
+	if filter.Status != "" && !slices.Contains(APIJobStatuses, filter.Status) {
+		return APIJobPage{}, errors.New("job status filter is not a job status")
+	}
+	var person, afterRank, afterUpdated, afterID any
+	if filter.PersonID != uuid.Nil {
+		person = filter.PersonID
+	}
+	if filter.After != nil {
+		afterRank, afterUpdated, afterID = filter.After.Rank, filter.After.UpdatedAt, filter.After.ID
+	}
+	page := APIJobPage{Totals: make(map[string]int64, len(APIJobStatuses))}
+	for _, status := range APIJobStatuses {
+		page.Totals[status] = 0
+	}
+	rows, err := s.db.Query(ctx, latestJobs+`
+		SELECT status, count(*) FROM latest GROUP BY status`, person)
+	if err != nil {
+		return APIJobPage{}, fmt.Errorf("count API jobs: %w", err)
+	}
+	var status string
+	var count int64
+	if _, err := pgx.ForEachRow(rows, []any{&status, &count}, func() error {
+		page.Totals[status] = count
+		return nil
+	}); err != nil {
+		return APIJobPage{}, fmt.Errorf("read API job totals: %w", err)
+	}
+	rows, err = s.db.Query(ctx, latestJobs+`
+		SELECT `+apiJobColumns+`
+		FROM latest j
+		JOIN persons p ON p.id = j.person_id
+		JOIN forge_instances fi ON fi.id = j.forge_instance_id
+		WHERE ($2 = '' OR j.status = $2)
+		  AND ($3::int IS NULL OR j.rank > $3
+		       OR (j.rank = $3 AND (j.updated_at < $4::timestamptz
+		                            OR (j.updated_at = $4::timestamptz AND j.id > $5::uuid))))
+		ORDER BY j.rank, j.updated_at DESC, j.id
+		LIMIT $6`, person, filter.Status, afterRank, afterUpdated, afterID, filter.Limit+1)
+	if err != nil {
+		return APIJobPage{}, fmt.Errorf("list API jobs: %w", err)
+	}
+	page.Jobs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (APIJob, error) { return scanAPIJob(row) })
+	if err != nil {
+		return APIJobPage{}, fmt.Errorf("read API jobs: %w", err)
+	}
+	if len(page.Jobs) > filter.Limit {
+		page.Jobs, page.HasMore = page.Jobs[:filter.Limit], true
+	}
+	return page, nil
+}
+
+// APIJobRank is the position of a status in the job list order.
+func APIJobRank(status string) int {
+	switch status {
+	case "running":
+		return 0
+	case "queued":
+		return 1
+	case "failed":
+		return 2
+	default:
+		return 3
+	}
 }
 
 // ActivityPage returns a keyset-paginated timeline page.

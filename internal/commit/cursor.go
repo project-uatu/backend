@@ -139,3 +139,23 @@ func CoverageGap(request event.PageRequest, floor time.Time, reason string, boun
 	}
 	return event.Gap{From: from, To: to, Reason: reason, Boundary: boundary}, nil
 }
+
+// ScanProgress reports how many of the selected repositories a commit scan
+// has finished after the given page.
+func ScanProgress(page event.Page, knownRepositories []string, maxRepositories int) *event.Progress {
+	progress := &event.Progress{Stage: event.StageCommits}
+	selected, _, err := SelectRepositories(knownRepositories, maxRepositories)
+	if err != nil || len(selected) == 0 {
+		return progress
+	}
+	completed := len(selected)
+	if !page.Done {
+		cursor, err := DecodeCursor(page.NextCursor)
+		if err != nil {
+			return progress
+		}
+		completed = min(cursor.Repository, len(selected))
+	}
+	progress.Completed, progress.Total, progress.Counted = completed, len(selected), true
+	return progress
+}

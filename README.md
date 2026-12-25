@@ -130,6 +130,28 @@ under 0.75 seconds on PostgreSQL 17 with default settings. That needs two free
 parallel workers; without them the same request takes about two seconds. With
 ten million events the list exceeds the time limit and returns `503`.
 
+`GET /v1/jobs` shows how far collection has come. It returns the latest job of
+each person, forge and source, with running, queued and failed jobs first, and
+`totals` per status. `person_id` limits it to one person, including the commit
+scan that follows a history scan, and `status` filters the items. Each job has
+`scan_mode`, and a queued job that cannot run yet has `next_attempt_at` and,
+when known, `waiting_for` (`retry` or `rate_limit`). `progress` has a `stage`
+(`account`, `contributions`, `releases`, `contribution_counts` or `commits`);
+commit scans add `completed` and `total` repositories, history scans report no
+numbers because they discover work as they go. `updated_at` changes with every
+saved page. The list never returns cursors, error texts or repository names, so
+a failed job shows that it failed, not why; the reason is in the worker logs.
+It cannot show whether a collector is running: a queued job that never starts
+looks like a busy queue.
+
+The job list reads one index entry per source, not every stored job. With 500
+people, six sources each and 600,000 stored jobs, 95% of requests took under
+1 ms for one person and under 30 ms for an organization page of 100 on
+PostgreSQL 17 with default settings. With 5,000 people and six million jobs
+they took about 3 ms and under 0.4 seconds. It returns `503` after five seconds.
+Migration `013` adds the columns and the index; collectors from an earlier
+release leave them empty, so their jobs show no `progress` or `waiting_for`.
+
 `from` and `to` are required RFC3339 timestamps for activity, coverage and
 counts; activity uses the half-open range `[from,to)`, with a default page size
 of 100 and maximum 500. Requests require a bearer token:

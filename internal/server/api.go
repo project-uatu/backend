@@ -38,6 +38,7 @@ type apiStore interface {
 	UpdatePersonIdentifiersForForge(context.Context, uuid.UUID, store.ForgeInstance, []store.APIIdentity, []store.APIIdentity) error
 	EnqueueHistoryWithKey(context.Context, uuid.UUID, uuid.UUID, string) (store.CollectionJob, error)
 	APIJobByID(context.Context, uuid.UUID) (store.APIJob, error)
+	ListAPIJobs(context.Context, store.APIJobFilter) (store.APIJobPage, error)
 	ActivityPage(context.Context, store.ActivityFilter) (store.ActivityPage, error)
 	PersonSummaryByYear(context.Context, uuid.UUID) ([]store.PersonSummary, error)
 	PersonProjects(context.Context, uuid.UUID, *time.Time, *time.Time, string, int) ([]store.ProjectSummary, bool, error)
@@ -85,6 +86,15 @@ type jobResponse struct {
 	MaxAttempts int       `json:"max_attempts"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// The fields below never carry a cursor, an error text or a repository
+	// name. Forge and ScanMode are always set when a job is read; the job
+	// returned while it is being created can lack them.
+	Forge         string               `json:"forge,omitempty"`
+	DisplayName   *string              `json:"display_name,omitempty"`
+	ScanMode      string               `json:"scan_mode,omitempty"`
+	NextAttemptAt *time.Time           `json:"next_attempt_at,omitempty"`
+	WaitingFor    string               `json:"waiting_for,omitempty"`
+	Progress      *jobProgressResponse `json:"progress,omitempty"`
 }
 
 type createPersonRequest struct {
@@ -123,6 +133,7 @@ func registerAPI(mux *http.ServeMux, s apiStore, logger apiLogger) {
 	mux.HandleFunc("GET /v1/persons/{id}", personHandler(s, logger))
 	mux.HandleFunc("PATCH /v1/persons/{id}", patchPersonHandler(s, logger))
 	mux.HandleFunc("POST /v1/persons/{id}/sync", syncPersonHandler(s, logger))
+	mux.HandleFunc("GET /v1/jobs", listJobsHandler(s, logger))
 	mux.HandleFunc("GET /v1/jobs/{id}", jobHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}/activity", activityPageHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}/summary", summaryHandler(s, logger))
@@ -927,10 +938,20 @@ func toPersonResponse(person store.APIPerson, sourceCoverage []store.APISourceCo
 }
 
 func toJobResponse(job store.APIJob) jobResponse {
-	return jobResponse{
+	response := jobResponse{
 		ID: job.ID, PersonID: job.PersonID, Source: job.Source, Status: job.Status,
 		Attempts: job.Attempts, MaxAttempts: job.MaxAttempts, CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt,
+		Forge: job.Forge, ScanMode: job.ScanMode, NextAttemptAt: job.NextAttemptAt, WaitingFor: job.WaitingFor,
 	}
+	if job.DisplayName != nil && *job.DisplayName != "" {
+		response.DisplayName = job.DisplayName
+	}
+	if job.Progress != nil {
+		response.Progress = &jobProgressResponse{
+			Stage: job.Progress.Stage, Completed: job.Progress.Completed, Total: job.Progress.Total,
+		}
+	}
+	return response
 }
 
 func apiKeyFromOptions(r *http.Request) string {
