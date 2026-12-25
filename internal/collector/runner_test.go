@@ -286,11 +286,11 @@ func TestRunner_RunOnce_persistsPartialReportAndRetriesWithoutAdvancingCursor(t 
 		source: "test",
 		fetch: func(context.Context, event.PageRequest) (event.Page, event.FetchReport, error) {
 			return event.Page{Events: []event.RawEvent{{
-					ForgeInstanceID: instanceID, Source: "test", ExternalID: "partial", Kind: "change",
-					Payload: json.RawMessage(`{"id":1}`), PayloadSchemaVersion: 1,
-				}}}, event.FetchReport{
-					Requests: 1, Errors: []string{"private upstream detail"},
-				}, fetchErr
+				ForgeInstanceID: instanceID, Source: "test", ExternalID: "partial", Kind: "change",
+				Payload: json.RawMessage(`{"id":1}`), PayloadSchemaVersion: 1,
+			}}}, event.FetchReport{
+				Requests: 1, Errors: []string{"private upstream detail"},
+			}, fetchErr
 		},
 	}
 	runner := newTestRunner(t, storeStub, []Connector{connector}, normalizerFunc(func(event.RawEvent) ([]event.Action, error) {
