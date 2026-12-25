@@ -105,12 +105,9 @@ provider_prepare_images() {
       ;;
     kind)
       docker build -q -t "$IMAGE" .
-      docker image inspect "$POSTGRES_IMAGE" >/dev/null 2>&1 || docker pull -q "$POSTGRES_IMAGE"
-      docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE"
-      local image
-      for image in "$IMAGE" "$POSTGRES_IMAGE" "$CURL_IMAGE"; do
-        kind load docker-image --name "$CLUSTER" "$image" >/dev/null
-      done
+      # Only the locally built image is loaded. Loading multi-platform public
+      # images fails with Docker's containerd image store, so nodes pull them.
+      kind load docker-image --name "$CLUSTER" "$IMAGE" >/dev/null
       ;;
   esac
 }
