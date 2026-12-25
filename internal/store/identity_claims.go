@@ -11,15 +11,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/project-uatu/backend/internal/identity"
 )
 
 // IdentityClaimResult is the safe public result of a claim submission.
 type IdentityClaimResult struct {
-	OperationID uuid.UUID `json:"operation_id"`
-	ClaimID     uuid.UUID `json:"claim_id"`
-	PersonID    uuid.UUID `json:"person_id"`
-	Disposition string    `json:"disposition"`
-	AssertedAt  time.Time `json:"asserted_at"`
+	OperationID       uuid.UUID `json:"operation_id"`
+	ClaimID           uuid.UUID `json:"claim_id"`
+	PersonID          uuid.UUID `json:"person_id"`
+	Disposition       string    `json:"disposition"`
+	AssertedAt        time.Time `json:"asserted_at"`
+	NormalizerVersion int       `json:"normalizer_version,omitempty"`
 }
 
 // IdentityClaimSubmissionInput combines operation metadata with a claim. The
@@ -61,9 +63,9 @@ func identityClaimSubmissionRequest(claim IdentityClaimInput) (json.RawMessage, 
 	return request, nil
 }
 
-// ExecuteIdentityClaimSubmission records a non-mutating claim submission. It
-// supports proposed, rejected and conflict dispositions; accepted claims require
-// the generation-aware re-normalization path implemented separately.
+// ExecuteIdentityClaimSubmission records a claim submission. Proposed, rejected
+// and conflict dispositions do not change assignments. Accepted claims require
+// manual review and queue a new normalization generation.
 func (s *Store) ExecuteIdentityClaimSubmission(
 	ctx context.Context, input IdentityClaimSubmissionInput,
 ) (IdentityClaimResult, bool, error) {
@@ -71,8 +73,8 @@ func (s *Store) ExecuteIdentityClaimSubmission(
 	if err != nil {
 		return IdentityClaimResult{}, false, err
 	}
-	if claim.Disposition == "accepted" {
-		return IdentityClaimResult{}, false, errors.New("accepted identity claims require re-normalization")
+	if claim.Disposition == "accepted" && (claim.Method != "manual" || claim.ReviewedBy == "") {
+		return IdentityClaimResult{}, false, errors.New("accepted identity claims require manual review")
 	}
 	request, err := identityClaimSubmissionRequest(claim)
 	if err != nil {
@@ -99,9 +101,18 @@ func (s *Store) ExecuteIdentityClaimSubmission(
 			if err != nil {
 				return nil, err
 			}
+			if claim.Disposition == "accepted" {
+				if err := queueIdentityOperationRenormalization(ctx, tx, operation,
+					identity.Kind(input.Claim.IdentityKey.Kind), input.Claim.IdentityKey.Normalized, input.Claim.IdentityKey.ForgeInstanceID); err != nil {
+					return nil, err
+				}
+			}
 			result := IdentityClaimResult{
 				OperationID: operation.ID, ClaimID: claim.ID, PersonID: claim.PersonID,
 				Disposition: claim.Disposition, AssertedAt: claim.AssertedAt,
+			}
+			if claim.Disposition == "accepted" {
+				result.NormalizerVersion = operation.NormalizerVersion
 			}
 			encoded, err := json.Marshal(result)
 			if err != nil {

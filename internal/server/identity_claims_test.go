@@ -46,6 +46,9 @@ func (s *identityClaimStore) ExecuteIdentityClaimSubmission(_ context.Context, i
 			OperationID: uuid.New(), ClaimID: uuid.New(), PersonID: input.Claim.PersonID,
 			Disposition: input.Claim.Disposition, AssertedAt: time.Now().UTC(),
 		}
+		if input.Claim.Disposition == "accepted" {
+			s.result.NormalizerVersion = 1000
+		}
 	}
 	return s.result, s.replayed, nil
 }
@@ -105,6 +108,29 @@ func TestHandler_identityClaimSubmission(t *testing.T) {
 	}
 }
 
+func TestHandler_identityClaimSubmissionAccepted(t *testing.T) {
+	personID := uuid.New()
+	s := &identityClaimStore{}
+	handler := NewHandler(s, testLogger(), testOptions())
+	body := `{"kind":"login","value":"octocat","disposition":"accepted","reviewed_by":"reviewer"}`
+	res := serveIdentityClaim(t, handler, personID, body, "accepted-1")
+	if res.Code != http.StatusCreated {
+		t.Fatalf("POST accepted identity claim = %d %s, want 201", res.Code, res.Body)
+	}
+	var response struct {
+		Data store.IdentityClaimResult `json:"data"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode accepted response: %v", err)
+	}
+	if response.Data.Disposition != "accepted" || response.Data.NormalizerVersion != 1000 {
+		t.Errorf("accepted response = %+v, want accepted generation metadata", response.Data)
+	}
+	if len(s.submissions) != 1 || s.submissions[0].Claim.Method != "manual" || s.submissions[0].Claim.ReviewedBy != "reviewer" {
+		t.Errorf("accepted submission = %+v, want manual review metadata", s.submissions)
+	}
+}
+
 func TestHandler_identityClaimSubmissionRejectsInvalidRequests(t *testing.T) {
 	personID := uuid.New()
 	tests := []struct {
@@ -119,7 +145,8 @@ func TestHandler_identityClaimSubmissionRejectsInvalidRequests(t *testing.T) {
 		{name: "invalid JSON", body: `{`, key: "key", wantStatus: http.StatusBadRequest},
 		{name: "unknown field", body: `{"kind":"login","value":"octocat","extra":true}`, key: "key", wantStatus: http.StatusBadRequest},
 		{name: "invalid kind", body: `{"kind":"name","value":"Octo Cat"}`, key: "key", wantStatus: http.StatusBadRequest},
-		{name: "accepted claim", body: `{"kind":"login","value":"octocat","disposition":"accepted"}`, key: "key", wantStatus: http.StatusBadRequest},
+		{name: "accepted without reviewer", body: `{"kind":"login","value":"octocat","disposition":"accepted"}`, key: "key", wantStatus: http.StatusBadRequest},
+		{name: "reviewer on proposed claim", body: `{"kind":"login","value":"octocat","disposition":"proposed","reviewed_by":"reviewer"}`, key: "key", wantStatus: http.StatusBadRequest},
 		{name: "email with forge", body: `{"kind":"email","value":"writer@example.com","forge":"github.com"}`, key: "key", wantStatus: http.StatusBadRequest},
 		{name: "invalid email", body: `{"kind":"email","value":"not-an-email"}`, key: "key", wantStatus: http.StatusBadRequest},
 		{name: "invalid login", body: `{"kind":"login","value":"bad login"}`, key: "key", wantStatus: http.StatusBadRequest},
