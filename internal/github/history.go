@@ -25,6 +25,10 @@ const historySource event.Source = "github_history"
 
 const historyCoverageScope = "authored issues, pull requests and reviews: public search; releases: known public repositories only"
 
+const searchPageSize = 100
+
+const maxSearchPages = 10
+
 // StatusError reports a GitHub response status without including its body.
 type StatusError struct {
 	StatusCode int
@@ -445,9 +449,9 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 		query = "is:pr reviewed-by:" + state.Login
 	}
 	query += " is:public " + dateQualifier + ":" + task.Start + ".." + task.End
-	values := url.Values{"q": {query}, "per_page": {"100"}, "page": {strconv.Itoa(max(task.Page, 1))}}
+	values := url.Values{"q": {query}, "per_page": {strconv.Itoa(searchPageSize)}, "page": {strconv.Itoa(max(task.Page, 1))}}
 	target := c.client.baseURL + "/search/issues?" + values.Encode()
-	body, upstreamReport, err := c.client.do(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
+	body, headers, upstreamReport, err := c.client.doWithHeaders(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
 		return nil, err
@@ -486,7 +490,7 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 
 	start, _ := time.Parse("2006-01-02", task.Start)
 	end, _ := time.Parse("2006-01-02", task.End)
-	needsSplit := result.IncompleteResults || result.TotalCount >= 1000
+	needsSplit := result.IncompleteResults || result.TotalCount >= searchPageSize*maxSearchPages
 	if needsSplit {
 		if !start.Before(end) {
 			report.Gaps = append(report.Gaps, event.Gap{
@@ -502,18 +506,28 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 		state.Tasks = prependTasks(state.Tasks, verifyTasks, generatedTasks, children)
 		return events, nil
 	}
-	pages := (result.TotalCount + 99) / 100
-	if pages > 10 {
-		pages = 10
-	}
-	if task.Page < pages && len(result.Items) > 0 {
+	currentPage := max(task.Page, 1)
+	nextPage, hasNext := nextSearchPage(headers)
+	hasNextLink := forgehttp.HasNextPage(headers)
+	if hasNext && nextPage == currentPage+1 && nextPage <= maxSearchPages {
 		nextTask := task
-		nextTask.Page++
+		nextTask.Page = nextPage
 		popTask(state)
 		state.Tasks = prependTasks(state.Tasks, verifyTasks, generatedTasks, []scanTask{nextTask})
 	} else {
 		popTask(state)
 		state.Tasks = prependTasks(state.Tasks, verifyTasks, generatedTasks)
+		outOfRange := currentPage > maxSearchPages
+		scanned := 0
+		if !outOfRange {
+			scanned = (currentPage-1)*searchPageSize + len(result.Items)
+		}
+		if hasNextLink || outOfRange || scanned < result.TotalCount {
+			report.Gaps = append(report.Gaps, event.Gap{
+				From: start, To: end.AddDate(0, 0, 1),
+				Reason: "GitHub search pagination ended before all reported results",
+			})
+		}
 	}
 	return events, nil
 }
@@ -1055,6 +1069,31 @@ func mergeReport(dst *event.FetchReport, src event.FetchReport) {
 	if src.RateLimitResetAt != nil {
 		dst.RateLimitResetAt = src.RateLimitResetAt
 	}
+}
+
+func nextSearchPage(headers http.Header) (int, bool) {
+	for _, value := range headers.Values("Link") {
+		for _, link := range strings.Split(value, ",") {
+			if !strings.Contains(link, `rel="next"`) {
+				continue
+			}
+			start := strings.Index(link, "<")
+			end := strings.Index(link, ">")
+			if start < 0 || end <= start {
+				continue
+			}
+			target, err := url.Parse(link[start+1 : end])
+			if err != nil {
+				continue
+			}
+			page, err := strconv.Atoi(target.Query().Get("page"))
+			if err != nil || page < 1 {
+				continue
+			}
+			return page, true
+		}
+	}
+	return 0, false
 }
 
 func splitSearchTask(task scanTask, start, end time.Time) []scanTask {

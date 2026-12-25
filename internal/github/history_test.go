@@ -169,6 +169,7 @@ func TestHistoryConnector_SearchPaginatesAndValidatesActor(t *testing.T) {
 		}
 		switch pageNumber {
 		case "1":
+			w.Header().Set("Link", `</search/issues?page=2>; rel="next"`)
 			_, _ = w.Write([]byte(`{
 				"total_count":101,"incomplete_results":false,"items":[
 				  {"id":103,"number":3,"title":"mine","html_url":"https://github.com/owner/repo/issues/3",
@@ -229,12 +230,113 @@ func TestHistoryConnector_SearchPaginatesAndValidatesActor(t *testing.T) {
 	}
 }
 
+func TestHistoryConnector_SearchFollowsLinkNextOnEmptyPage(t *testing.T) {
+	var calls int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/search/issues" {
+			t.Errorf("request path = %q, want /search/issues", r.URL.Path)
+		}
+		if r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", `<`+server.URL+`/search/issues?page=2&per_page=100>; rel="next"`)
+			_, _ = w.Write([]byte(`{"total_count":1,"incomplete_results":false,"items":[]}`))
+		case "2":
+			_, _ = w.Write([]byte(`{
+				"total_count":1,"incomplete_results":false,"items":[{
+				  "id":106,"number":6,"title":"after empty page",
+				  "repository_url":"` + server.URL + `/repos/owner/repo",
+				  "created_at":"2020-01-01T15:00:00Z","user":{"id":42}
+				}]}`))
+		default:
+			t.Errorf("search page = %q, want 1 or 2", r.URL.Query().Get("page"))
+			http.Error(w, "unexpected search page", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	connector := NewHistoryConnector(NewClient("", server.Client()))
+	connector.client.baseURL = server.URL
+	request := historyRequest(t, `{
+		"login":"octocat","account_id":"42","stage":"discover","repos":["owner/repo"],
+		"tasks":[{"kind":"authored_issue","start":"2020-01-01","end":"2020-01-01","page":1}]
+	}`)
+	first, firstReport, err := connector.FetchPage(t.Context(), request)
+	if err != nil {
+		t.Fatalf("FetchPage(first page): %v", err)
+	}
+	if calls != 1 || len(first.Events) != 0 || len(firstReport.Gaps) != 0 {
+		t.Fatalf("FetchPage(first page) = calls %d, events %+v, gaps %+v; want one empty page without a gap",
+			calls, first.Events, firstReport.Gaps)
+	}
+	var state scanState
+	if err := json.Unmarshal([]byte(first.NextCursor), &state); err != nil {
+		t.Fatalf("decode cursor: %v", err)
+	}
+	if len(state.Tasks) == 0 || state.Tasks[0].Kind != "authored_issue" || state.Tasks[0].Page != 2 {
+		t.Errorf("follow-up tasks = %+v, want authored issue page two", state.Tasks)
+	}
+
+	request.Cursor = first.NextCursor
+	second, secondReport, err := connector.FetchPage(t.Context(), request)
+	if err != nil {
+		t.Fatalf("FetchPage(second page): %v", err)
+	}
+	if calls != 2 || len(second.Events) != 1 || second.Events[0].ExternalID != "issue:106" || len(secondReport.Gaps) != 0 {
+		t.Errorf("FetchPage(second page) = calls %d, events %+v, gaps %+v; want issue #6 without a gap",
+			calls, second.Events, secondReport.Gaps)
+	}
+}
+
+func TestHistoryConnector_SearchReportsGapWithoutUsableNextLink(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		totalCount string
+		page       string
+		wantGap    bool
+	}{
+		{name: "reported results remain", totalCount: "101", page: "1", wantGap: true},
+		{name: "empty page with remaining results", totalCount: "101", page: "2", wantGap: true},
+		{name: "empty final page", totalCount: "100", page: "2", wantGap: false},
+		{name: "page beyond bound", totalCount: "0", page: "11", wantGap: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"total_count":` + test.totalCount + `,"incomplete_results":false,"items":[]}`))
+			}))
+			defer server.Close()
+
+			connector := NewHistoryConnector(NewClient("", server.Client()))
+			connector.client.baseURL = server.URL
+			request := historyRequest(t, `{
+				"login":"octocat","account_id":"42","stage":"discover",
+				"tasks":[{"kind":"authored_issue","start":"2020-01-01","end":"2020-01-01","page":`+test.page+`}]
+			}`)
+			_, report, err := connector.FetchPage(t.Context(), request)
+			if err != nil {
+				t.Fatalf("FetchPage: %v", err)
+			}
+			if test.wantGap && (len(report.Gaps) != 1 || report.Gaps[0].Reason != "GitHub search pagination ended before all reported results") {
+				t.Errorf("FetchPage gaps = %+v, want one pagination gap", report.Gaps)
+			}
+			if !test.wantGap && len(report.Gaps) != 0 {
+				t.Errorf("FetchPage gaps = %+v, want no pagination gap", report.Gaps)
+			}
+		})
+	}
+}
+
 func TestHistoryConnector_PrioritizesPullRequestDetailsBeforeNextSearchPage(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/search/issues" || r.URL.Query().Get("page") != "1" {
 			t.Errorf("search request = %s page %q, want page 1", r.URL.Path, r.URL.Query().Get("page"))
 		}
+		w.Header().Set("Link", `</search/issues?page=2>; rel="next"`)
 		_, _ = w.Write([]byte(`{
 			"total_count":101,"incomplete_results":false,"items":[{
 			  "number":12,"repository_url":"` + server.URL + `/repos/owner/repo",
