@@ -13,7 +13,8 @@ raw records and normalized timeline actions in PostgreSQL, and serves
 time-bounded history, source aggregates and collection coverage through a
 private, operator-authenticated API. GitHub release coverage is limited to
 known public repositories; the API does not claim complete account-wide
-release history.
+release history. GitHub serves only the first 10,000 releases of a repository,
+so older releases in a larger repository are reported as a coverage gap.
 
 GitLab.com and Codeberg are collected too. The person API takes an optional
 `forge` (`github.com` by default, `gitlab.com` or `codeberg.org`), and

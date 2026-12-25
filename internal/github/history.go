@@ -30,6 +30,10 @@ const searchPageSize = 100
 
 const maxSearchPages = 10
 
+// maxReleasePages is the last page of 100 releases GitHub serves for one
+// repository; it rejects anything past the first 10,000 with HTTP 422.
+const maxReleasePages = 100
+
 // StatusError reports a GitHub response status without including its body.
 type StatusError struct {
 	StatusCode int
@@ -797,9 +801,13 @@ func (c *HistoryConnector) fetchReleases(ctx context.Context, request event.Page
 		popTask(state)
 		return nil, nil
 	}
+	if task.Page > maxReleasePages {
+		// A cursor saved by an earlier release can already point past the limit.
+		return nil, releaseLimitGap(request, state, report)
+	}
 	target := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100&page=%d",
 		c.client.baseURL, url.PathEscape(owner), url.PathEscape(repo), task.Page)
-	body, upstreamReport, err := c.client.do(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
+	body, headers, upstreamReport, err := c.client.doWithHeaders(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
 		return nil, err
@@ -842,12 +850,32 @@ func (c *HistoryConnector) fetchReleases(ctx context.Context, request event.Page
 			}, Role: "author"}},
 		})
 	}
-	if len(releases) < 100 || allOlderThanWindow {
+	switch {
+	case len(releases) < 100 || allOlderThanWindow:
 		popTask(state)
-	} else {
+	case task.Page < maxReleasePages:
 		state.Tasks[0].Page++
+	case forgehttp.HasNextPage(headers):
+		if err := releaseLimitGap(request, state, report); err != nil {
+			return events, err
+		}
+	default:
+		popTask(state)
 	}
 	return events, nil
+}
+
+// releaseLimitGap records that a repository has more releases than GitHub
+// serves and moves on, so one large repository does not block the scan.
+func releaseLimitGap(request event.PageRequest, state *scanState, report *event.FetchReport) error {
+	gap, err := commit.CoverageGap(request, time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC),
+		"GitHub serves only the first 10,000 releases of a repository; older releases are not covered", true)
+	if err != nil {
+		return err
+	}
+	report.Gaps = append(report.Gaps, gap)
+	popTask(state)
+	return nil
 }
 
 func (c *HistoryConnector) fetchCounts(ctx context.Context, state *scanState, task scanTask, report *event.FetchReport) error {

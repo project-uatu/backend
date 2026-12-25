@@ -5,6 +5,7 @@ package github
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -764,6 +765,85 @@ func TestHistoryConnector_FetchesReviewsWithStableRepositoryIdentity(t *testing.
 	}
 	if len(actions) != 1 || actions[0].Project != "owner/repo" {
 		t.Errorf("normalized review = %+v, want owner/repo project", actions)
+	}
+}
+
+func TestHistoryConnector_ReleaseLimitRecordsGapAndContinues(t *testing.T) {
+	fullPage := "[" + strings.TrimSuffix(strings.Repeat(
+		`{"id":7,"published_at":"2020-01-01T12:00:00Z","author":{"id":99}},`, 100), ",") + "]"
+	tests := []struct {
+		name         string
+		page         int
+		linkNext     bool
+		wantRequests int
+		wantGaps     int
+		wantNextPage int // 0 means the release task is finished
+	}{
+		{name: "full page before the limit continues", page: 99, wantRequests: 1, wantNextPage: 100},
+		{name: "more releases than GitHub serves", page: 100, linkNext: true, wantRequests: 1, wantGaps: 1},
+		{name: "exactly ten thousand releases", page: 100, wantRequests: 1},
+		{name: "saved cursor past the limit", page: 101, wantGaps: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.URL.Path != "/repos/big/repo/releases" {
+					t.Errorf("request path = %q, want the big repository's releases", r.URL.Path)
+				}
+				if page := r.URL.Query().Get("page"); page == "101" {
+					http.Error(w, `{"message":"Only the first 10000 results are available."}`, http.StatusUnprocessableEntity)
+					return
+				}
+				if tt.linkNext {
+					w.Header().Set("Link", `<https://api.github.com/x?page=101>; rel="next", <https://api.github.com/x?page=128>; rel="last"`)
+				}
+				_, _ = w.Write([]byte(fullPage))
+			}))
+			defer server.Close()
+			connector := NewHistoryConnector(NewClient("", server.Client()))
+			connector.client.baseURL = server.URL
+			request := historyRequest(t, fmt.Sprintf(`{
+				"login":"octocat","account_id":"42","stage":"releases","repos":["big/repo","next/repo"],
+				"tasks":[{"kind":"releases","repo":"big/repo","page":%d},{"kind":"releases","repo":"next/repo","page":1}]
+			}`, tt.page))
+
+			page, report, err := connector.FetchPage(t.Context(), request)
+			if err != nil {
+				t.Fatalf("FetchPage: %v", err)
+			}
+			if requests != tt.wantRequests {
+				t.Errorf("upstream requests = %d, want %d", requests, tt.wantRequests)
+			}
+			if len(report.Gaps) != tt.wantGaps {
+				t.Fatalf("gaps = %+v, want %d", report.Gaps, tt.wantGaps)
+			}
+			for _, gap := range report.Gaps {
+				if !gap.Boundary || strings.Contains(gap.Reason, "big/repo") {
+					t.Errorf("gap = %+v, want a boundary gap that does not name the repository", gap)
+				}
+			}
+			var cursor struct {
+				Tasks []struct {
+					Repo string `json:"repo"`
+					Page int    `json:"page"`
+				} `json:"tasks"`
+			}
+			if err := json.Unmarshal([]byte(page.NextCursor), &cursor); err != nil {
+				t.Fatalf("decode next cursor: %v", err)
+			}
+			if page.Done || len(cursor.Tasks) == 0 {
+				t.Fatalf("page done = %t, tasks = %+v; want the next repository still queued", page.Done, cursor.Tasks)
+			}
+			first := cursor.Tasks[0]
+			if tt.wantNextPage == 0 && first.Repo != "next/repo" {
+				t.Errorf("next task = %+v, want next/repo", first)
+			}
+			if tt.wantNextPage != 0 && (first.Repo != "big/repo" || first.Page != tt.wantNextPage) {
+				t.Errorf("next task = %+v, want big/repo page %d", first, tt.wantNextPage)
+			}
+		})
 	}
 }
 
