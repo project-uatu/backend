@@ -93,6 +93,12 @@ a URL or local storage. CORS is disabled unless exact origins are configured
 with `UATU_CORS_ORIGINS`. It is not a substitute for authentication. The API
 contract is documented in [OpenAPI](docs/openapi/v1.yaml).
 
+On interruption or termination, `serve` allows up to 10 seconds for in-flight
+HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
+fails, remaining connections are closed, active handlers are awaited, and the
+server goroutine is awaited before the database is closed. Requests still in
+flight after the deadline may be interrupted.
+
 `GET /v1/persons` accepts `include=sources,project_count` to add each person's
 source coverage and all-time project count to the list. Older releases reject
 the parameter, so finish a rolling update before clients depend on it.

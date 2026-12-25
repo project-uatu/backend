@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +22,10 @@ type historyStore interface {
 	Ready(context.Context) error
 }
 
-const readyTimeout = 2 * time.Second
+const (
+	readyTimeout    = 2 * time.Second
+	shutdownTimeout = 10 * time.Second
+)
 
 // ReadyFunc reports whether a process can do useful work.
 type ReadyFunc func(context.Context) error
@@ -268,6 +272,38 @@ func writeError(w http.ResponseWriter, r *http.Request, logger apiLogger, status
 	writeAuthError(w, logger, r.Header.Get("X-Request-ID"), status, code, message)
 }
 
+type handlerTracker struct {
+	handler http.Handler
+
+	mu           sync.Mutex
+	active       sync.WaitGroup
+	shuttingDown bool
+}
+
+func (t *handlerTracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	t.mu.Lock()
+	if t.shuttingDown {
+		t.mu.Unlock()
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	t.active.Add(1)
+	t.mu.Unlock()
+
+	defer t.active.Done()
+	t.handler.ServeHTTP(w, r)
+}
+
+func (t *handlerTracker) stop() {
+	t.mu.Lock()
+	t.shuttingDown = true
+	t.mu.Unlock()
+}
+
+func (t *handlerTracker) wait() {
+	t.active.Wait()
+}
+
 // Run serves handler until ctx is canceled or the server encounters an error.
 func Run(ctx context.Context, addr string, handler http.Handler, logger *slog.Logger) error {
 	httpServer := &http.Server{
@@ -278,27 +314,53 @@ func Run(ctx context.Context, addr string, handler http.Handler, logger *slog.Lo
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	return runServer(ctx, httpServer, shutdownTimeout, logger, httpServer.ListenAndServe)
+}
+
+func runServer(ctx context.Context, httpServer *http.Server, gracePeriod time.Duration, logger *slog.Logger, serve func() error) error {
+	tracker := &handlerTracker{handler: httpServer.Handler}
+	if tracker.handler == nil {
+		tracker.handler = http.DefaultServeMux
+	}
+	httpServer.Handler = tracker
+
 	errc := make(chan error, 1)
 	go func() {
-		logger.InfoContext(ctx, "HTTP server listening", "addr", addr)
-		errc <- httpServer.ListenAndServe()
+		logger.InfoContext(ctx, "HTTP server listening", "addr", httpServer.Addr)
+		errc <- serve()
 	}()
 
 	select {
 	case err := <-errc:
+		tracker.stop()
+		closeErr := httpServer.Close()
+		tracker.wait()
+		if closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Stop admissions before Shutdown so Wait cannot race with a new Add.
+		tracker.stop()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), gracePeriod)
 		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return err
+		shutdownErr := httpServer.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			if err := httpServer.Close(); err != nil {
+				shutdownErr = errors.Join(shutdownErr, err)
+			}
 		}
+		// Server.Close does not wait for handlers.
+		tracker.wait()
 		err := <-errc
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return shutdownErr
+		}
+		if shutdownErr != nil {
+			return errors.Join(shutdownErr, err)
 		}
 		return err
 	}

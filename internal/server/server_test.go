@@ -761,6 +761,146 @@ func TestHandler_apiAuthentication(t *testing.T) {
 	}
 }
 
+func TestRunServer_shutdownClosesBlockedHandler(t *testing.T) {
+	started := make(chan struct{})
+	contextDone := make(chan struct{})
+	handlerDone := make(chan struct{})
+	releaseHandler := make(chan struct{}, 1)
+	defer close(releaseHandler)
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(contextDone)
+		<-releaseHandler
+		close(handlerDone)
+	}))
+	t.Cleanup(ts.Close)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveReturned := make(chan struct{})
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- runServer(ctx, ts.Config, 25*time.Millisecond, testLogger(), func() error {
+			err := ts.Config.Serve(ts.Listener)
+			close(serveReturned)
+			return err
+		})
+	}()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	requestDone := make(chan error, 1)
+	go func() {
+		response, err := client.Get("http://" + ts.Listener.Addr().String())
+		if err == nil {
+			err = response.Body.Close()
+		}
+		requestDone <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not start")
+	}
+	cancel()
+
+	select {
+	case <-contextDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked handler was not interrupted by connection close")
+	}
+	select {
+	case err := <-runDone:
+		t.Fatalf("runServer returned before blocked handler completed: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseHandler <- struct{}{}
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("runServer shutdown error = %v, want context.DeadlineExceeded", err)
+		}
+		select {
+		case <-handlerDone:
+		default:
+			t.Error("runServer returned before handler completion")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runServer did not finish after the handler completed")
+	}
+	select {
+	case <-serveReturned:
+	default:
+		t.Error("runServer returned before the server goroutine")
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client request did not finish")
+	}
+}
+
+func TestRunServer_serveErrorWaitsForHandler(t *testing.T) {
+	started := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	handlerDone := make(chan struct{})
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-releaseHandler
+		close(handlerDone)
+	}))
+	t.Cleanup(ts.Close)
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- runServer(t.Context(), ts.Config, time.Second, testLogger(), func() error {
+			go ts.Config.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+			<-started
+			return errors.New("serve failed")
+		})
+	}()
+
+	select {
+	case err := <-runDone:
+		t.Fatalf("runServer returned before handler completed: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseHandler)
+	select {
+	case err := <-runDone:
+		if err == nil || err.Error() != "serve failed" {
+			t.Errorf("runServer error = %v, want serve failed", err)
+		}
+		select {
+		case <-handlerDone:
+		default:
+			t.Error("runServer returned before handler completion")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runServer did not finish after handler completed")
+	}
+}
+
+func TestHandlerTracker_rejectsAfterShutdown(t *testing.T) {
+	calls := 0
+	tracker := &handlerTracker{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls++
+	})}
+	tracker.stop()
+
+	res := httptest.NewRecorder()
+	tracker.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/", nil))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Errorf("tracker.ServeHTTP status = %d, want %d", res.Code, http.StatusServiceUnavailable)
+	}
+	if calls != 0 {
+		t.Errorf("handler calls = %d, want 0", calls)
+	}
+}
+
 func serve(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
