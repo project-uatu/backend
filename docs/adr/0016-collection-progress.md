@@ -1,6 +1,6 @@
 # 0016: Collection progress in the API
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-25
 
@@ -9,6 +9,8 @@ Issue: [#55](https://github.com/project-uatu/backend/issues/55)
 Prerequisites: accepted ADRs [0005](0005-resumable-collection.md),
 [0007](0007-versioned-person-api.md), [0010](0010-commit-history.md) and
 [0014](0014-combined-read-endpoints.md).
+
+Decision authority: Accepted by the maintainer on 2026-12-25.
 
 ## Context
 
@@ -47,8 +49,6 @@ bounded, and reads never call upstream services.
 | Push updates (SSE or WebSocket) | No polling | Long-lived connections and new failure modes for a small audience; polling a cheap endpoint is enough |
 
 ## Decision
-
-Proposed for maintainer acceptance.
 
 ### `GET /v1/jobs`
 
