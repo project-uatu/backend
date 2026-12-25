@@ -403,50 +403,64 @@ func ensureAccountIdentity(ctx context.Context, tx pgx.Tx, provider string, forg
 // when the key is unassigned or already assigned to the same person. A claim
 // conflicting with another person's assignment is recorded as a conflict.
 func (s *Store) ClaimIdentity(ctx context.Context, input IdentityClaimInput) (claim IdentityClaim, claimErr error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return IdentityClaim{}, fmt.Errorf("begin identity claim: %w", err)
+	}
+	defer rollbackTx(ctx, tx, "identity claim", &claimErr)
+	if err := lockEventIdentityChanges(ctx, tx); err != nil {
+		return IdentityClaim{}, err
+	}
+	claim, err = claimIdentityTx(ctx, tx, input)
+	if err != nil {
+		return IdentityClaim{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IdentityClaim{}, fmt.Errorf("commit identity claim: %w", err)
+	}
+	return claim, nil
+}
+
+func normalizeIdentityClaimInput(input IdentityClaimInput) (IdentityClaimInput, error) {
 	key := input.IdentityKey
 	if key.Kind == "" || key.Value == "" || key.Normalized == "" || input.PersonID == uuid.Nil || input.Method == "" {
-		return IdentityClaim{}, errors.New("identity key, person, and claim method are required")
+		return IdentityClaimInput{}, errors.New("identity key, person, and claim method are required")
 	}
 	if !json.Valid(input.Evidence) && len(input.Evidence) > 0 {
-		return IdentityClaim{}, errors.New("identity claim evidence must be valid JSON")
+		return IdentityClaimInput{}, errors.New("identity claim evidence must be valid JSON")
 	}
 	if input.Disposition == "" {
 		input.Disposition = "proposed"
 	}
 	switch input.Disposition {
-	case "proposed", "accepted", "rejected":
+	case "proposed", "accepted", "rejected", "conflict":
 	default:
-		return IdentityClaim{}, fmt.Errorf("invalid identity claim disposition %q", input.Disposition)
+		return IdentityClaimInput{}, fmt.Errorf("invalid identity claim disposition %q", input.Disposition)
 	}
 	if input.AssertedBy == "" {
 		input.AssertedBy = "system"
 	}
 	if input.Method == "manual" && input.Disposition == "accepted" && input.ReviewedBy == "" {
-		return IdentityClaim{}, errors.New("accepted manual identity claims require a reviewer")
+		return IdentityClaimInput{}, errors.New("accepted manual identity claims require a reviewer")
 	}
 	if key.Kind == "email" && key.ForgeInstanceID != nil {
-		return IdentityClaim{}, errors.New("email identity keys must be global")
+		return IdentityClaimInput{}, errors.New("email identity keys must be global")
 	}
 	if key.Kind != "email" && key.ForgeInstanceID == nil {
-		return IdentityClaim{}, errors.New("forge identity keys require an instance")
+		return IdentityClaimInput{}, errors.New("forge identity keys require an instance")
 	}
 	if len(input.Evidence) == 0 {
 		input.Evidence = json.RawMessage(`{}`)
 	}
+	return input, nil
+}
 
-	tx, err := s.db.Begin(ctx)
+func claimIdentityTx(ctx context.Context, tx pgx.Tx, input IdentityClaimInput) (IdentityClaim, error) {
+	input, err := normalizeIdentityClaimInput(input)
 	if err != nil {
-		return IdentityClaim{}, fmt.Errorf("begin identity claim: %w", err)
-	}
-	defer func() {
-		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-			claimErr = errors.Join(claimErr, fmt.Errorf("rollback identity claim: %w", err))
-		}
-	}()
-	if err := lockEventIdentityChanges(ctx, tx); err != nil {
 		return IdentityClaim{}, err
 	}
-
+	key := input.IdentityKey
 	key.ID = uuid.New()
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO identity_keys (id, forge_instance_id, kind, value, normalized_value)
@@ -487,7 +501,7 @@ func (s *Store) ClaimIdentity(ctx context.Context, input IdentityClaimInput) (cl
 		}
 	}
 
-	claim = IdentityClaim{
+	claim := IdentityClaim{
 		ID:            uuid.New(),
 		IdentityKeyID: key.ID,
 		PersonID:      input.PersonID,
@@ -534,9 +548,6 @@ func (s *Store) ClaimIdentity(ctx context.Context, input IdentityClaimInput) (cl
 				return IdentityClaim{}, fmt.Errorf("refresh event person identity claims: %w", err)
 			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return IdentityClaim{}, fmt.Errorf("commit identity claim: %w", err)
 	}
 	return claim, nil
 }

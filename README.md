@@ -109,7 +109,11 @@ contract is documented in [OpenAPI](docs/openapi/v1.yaml).
 `POST /v1/persons/{id}/sync` returns `409` when its `Idempotency-Key` is already
 bound to a different job, or when different collection work is active for the
 same person and forge. Repeating the same request returns the original job.
-Unsupported methods return `405` with an `Allow` header.
+`POST /v1/persons/{id}/identity-claims` records proposed, rejected or conflict
+evidence without changing current assignments. It requires an `Idempotency-Key`
+and returns the original safe result on replay. Accepted claims and renames are
+not exposed yet; they require the generation-aware re-normalization contract in
+ADR 0017. Unsupported methods return `405` with an `Allow` header.
 
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
