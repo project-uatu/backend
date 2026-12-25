@@ -101,9 +101,10 @@ Narrowing progress is therefore only ever written by a successful page.
    - If it succeeds, the failure is specific to the commit listing and the
      repository is marked degraded in the cursor.
 3. For a degraded repository the connector halves the date range and scans the
-   halves in order. A further failure on a range longer than 30 days halves it
-   again with a control page, so without a retry and without spending a job
-   attempt.
+   halves in order. A further failure on a range longer than 30 days is not
+   retried: the metadata check of rule 2 runs again, and if the repository
+   still answers the range is halved again. Both steps are control pages, so
+   no job attempt is spent.
 4. A range of 30 days or less that fails is retried like rule 1. If it still
    fails, the metadata check of rule 2 runs again. Only when the repository
    still answers is the range recorded as a boundary coverage gap, and the
@@ -111,8 +112,10 @@ Narrowing progress is therefore only ever written by a successful page.
 5. Requests for a repository, including failed listings, their retries, fetches
    that failed for other reasons and metadata checks, count against the
    existing page budget
-   (`UATU_COMMIT_MAX_PAGES`). Reaching it runs the metadata check of rule 2 and
-   then ends the repository with the existing page-limit gap. The budget is
+   (`UATU_COMMIT_MAX_PAGES`). Reaching it ends the repository with the existing
+   page-limit gap, after the metadata check that follows every failed listing.
+   For a degraded repository that gap covers only the ranges not read
+   completely. The budget is
    checked when a control page counts the requests, so a repository can exceed
    it by at most three requests: the two retries of a failing listing and the
    final metadata check.
@@ -176,8 +179,9 @@ pages and dropping the pending ranges.
   for a short range of a degraded repository.
 - A long range that fails while shorter ranges succeed yields the commits from
   the shorter ranges, and a gap only for ranges that still fail.
-- A `5xx` on the metadata endpoint writes no gap, whether it starts before or
-  during narrowing.
+- A `5xx` on the metadata endpoint writes no gap and narrows no range, whether
+  it starts before or during narrowing.
+- The page-limit gap of a degraded repository covers only its unread ranges.
 - A repository removed or made private while its listing fails is skipped as
   unavailable, and none of its commits are stored afterwards.
 - A repository that fails for every range of a 100-day window does not exhaust
