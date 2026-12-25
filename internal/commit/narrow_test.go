@@ -200,3 +200,15 @@ func TestCursor_EncodeHidesNarrowedPageFromOlderCollectors(t *testing.T) {
 		t.Error("DecodeCursor accepted page 0 without narrowing state")
 	}
 }
+
+func TestCursor_NarrowUsesFloorForWindowWithoutStart(t *testing.T) {
+	floor := time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	cursor := Cursor{Page: 1}
+	if _, _, err := cursor.Narrow(event.PageRequest{Window: event.Window{To: to}}, floor); err != nil {
+		t.Fatalf("Narrow: %v", err)
+	}
+	if len(cursor.Ranges) != 2 || !cursor.Ranges[0].From.Equal(floor) || !cursor.Ranges[1].To.Equal(to) {
+		t.Errorf("ranges = %+v, want halves of %v to %v", cursor.Ranges, floor, to)
+	}
+}
