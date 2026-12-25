@@ -330,6 +330,64 @@ func TestHistoryConnector_SearchReportsGapWithoutUsableNextLink(t *testing.T) {
 	}
 }
 
+func TestHistoryConnector_RejectsInvalidCursorTaskDates(t *testing.T) {
+	tests := []struct {
+		name string
+		task scanTask
+	}{
+		{
+			name: "search start",
+			task: scanTask{Kind: "authored_issue", Start: "2020-01-01T00:00:00Z", End: "2020-01-01", Page: 1},
+		},
+		{
+			name: "search end",
+			task: scanTask{Kind: "authored_issue", Start: "2020-01-01", End: "not-a-date", Page: 1},
+		},
+		{
+			name: "count start",
+			task: scanTask{Kind: "counts", Start: "2020-01-01", End: "2020-01-02T00:00:00Z"},
+		},
+		{
+			name: "count end",
+			task: scanTask{Kind: "counts", Start: "2020-01-01T00:00:00Z", End: "2020-01-02"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				t.Errorf("upstream request = %s %s, want none", r.Method, r.URL.Path)
+				http.Error(w, "unexpected request", http.StatusInternalServerError)
+			}))
+			defer server.Close()
+
+			connector := NewHistoryConnector(NewClient("", server.Client()))
+			connector.client.baseURL = server.URL
+			stage := "discover"
+			if tt.task.Kind == "counts" {
+				stage = "counts"
+			}
+			cursor, err := json.Marshal(scanState{
+				Login: "octocat", AccountID: "42", Stage: stage, Tasks: []scanTask{tt.task},
+			})
+			if err != nil {
+				t.Fatalf("encode test cursor: %v", err)
+			}
+			_, _, err = connector.FetchPage(t.Context(), historyRequest(t, string(cursor)))
+			if err == nil {
+				t.Fatal("FetchPage error = nil, want invalid cursor error")
+			}
+			if got, want := err.Error(), "invalid GitHub history cursor"; got != want {
+				t.Errorf("FetchPage error = %q, want %q", got, want)
+			}
+			if calls != 0 {
+				t.Errorf("FetchPage upstream calls = %d, want 0", calls)
+			}
+		})
+	}
+}
+
 func TestHistoryConnector_PrioritizesPullRequestDetailsBeforeNextSearchPage(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

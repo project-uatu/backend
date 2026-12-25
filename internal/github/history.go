@@ -319,6 +319,23 @@ func decodeScanState(request event.PageRequest) (scanState, error) {
 		if err := json.Unmarshal([]byte(request.Cursor), &stored); err != nil {
 			return scanState{}, errors.New("invalid GitHub history cursor")
 		}
+		for _, task := range stored.Tasks {
+			var layout string
+			switch task.Kind {
+			case "authored_issue", "authored_pr", "review_candidates":
+				layout = "2006-01-02"
+			case "counts":
+				layout = time.RFC3339
+			default:
+				continue
+			}
+			if _, err := time.Parse(layout, task.Start); err != nil {
+				return scanState{}, errors.New("invalid GitHub history cursor")
+			}
+			if _, err := time.Parse(layout, task.End); err != nil {
+				return scanState{}, errors.New("invalid GitHub history cursor")
+			}
+		}
 		if stored.Login != "" {
 			state.Login = stored.Login
 		}
@@ -434,6 +451,14 @@ func (c *HistoryConnector) fetchOwnedRepos(ctx context.Context, request event.Pa
 }
 
 func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRequest, state *scanState, task scanTask, report *event.FetchReport) ([]event.RawEvent, error) {
+	start, err := time.Parse("2006-01-02", task.Start)
+	if err != nil {
+		return nil, fmt.Errorf("parse GitHub history search start: %w", err)
+	}
+	end, err := time.Parse("2006-01-02", task.End)
+	if err != nil {
+		return nil, fmt.Errorf("parse GitHub history search end: %w", err)
+	}
 	queuedTasks := append([]scanTask(nil), state.Tasks[1:]...)
 	dateQualifier := "created"
 	if state.Updated {
@@ -488,8 +513,6 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 	generatedTasks := append([]scanTask(nil), state.Tasks[1+len(queuedTasks):]...)
 	state.Tasks = append(state.Tasks[:1], queuedTasks...)
 
-	start, _ := time.Parse("2006-01-02", task.Start)
-	end, _ := time.Parse("2006-01-02", task.End)
 	needsSplit := result.IncompleteResults || result.TotalCount >= searchPageSize*maxSearchPages
 	if needsSplit {
 		if !start.Before(end) {
