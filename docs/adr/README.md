@@ -31,4 +31,7 @@ an ADR unless they change an architectural contract.
 | [0008: Kubernetes delivery contract and separate Helm chart repository](0008-kubernetes-delivery-contract.md) | Accepted |
 | [0009: GitLab.com and Codeberg connectors](0009-gitlab-codeberg-connectors.md) | Accepted |
 | [0010: Bounded seeded-repository commit history](0010-commit-history.md) | Accepted |
+| [0011: Actor identity consistency and legacy quarantine](0011-actor-identity-consistency.md) | Accepted |
+| [0012: Collector attempt and failure semantics](0012-collector-failure-semantics.md) | Accepted |
+| [0013: API commit, rejection, and shutdown invariants](0013-api-and-shutdown-invariants.md) | Accepted |
 | [0014: Combined read endpoints for people and projects](0014-combined-read-endpoints.md) | Accepted |
