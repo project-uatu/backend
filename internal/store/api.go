@@ -417,11 +417,17 @@ func queueIdentityRenormalization(ctx context.Context, tx pgx.Tx, provider strin
 		JOIN raw_event_actor_keys actor ON actor.raw_event_id = re.id
 		WHERE actor.kind = $1 AND actor.forge_instance_id = $3
 		  AND actor.normalized_value = $2
+		  AND NOT EXISTS (
+		      SELECT 1 FROM normalization_jobs quarantine
+		      WHERE quarantine.raw_event_id = re.id AND quarantine.status = 'failed'
+		        AND quarantine.last_error = $4
+		  )
 		ON CONFLICT (raw_event_id, normalizer_version)
 		DO UPDATE SET status = 'queued', due_at = now(), retry_at = NULL,
 		              attempts = 0, lease_owner = '', lease_expires_at = NULL,
-		              fencing_token = NULL, last_error = '', updated_at = now()`,
-		item.Kind, normalized, scopeID)
+		              fencing_token = NULL, last_error = '', updated_at = now()
+		WHERE normalization_jobs.last_error <> $4`,
+		item.Kind, normalized, scopeID, LegacyActorQuarantineReason)
 	if err != nil {
 		return fmt.Errorf("queue identity-driven event normalization: %w", err)
 	}

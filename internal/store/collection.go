@@ -820,12 +820,18 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO normalization_jobs (raw_event_id, normalizer_version)
-				VALUES ($1, $2)
+				SELECT $1, $2
+				WHERE NOT EXISTS (
+					SELECT 1 FROM normalization_jobs quarantine
+					WHERE quarantine.raw_event_id = $1 AND quarantine.status = 'failed'
+					  AND quarantine.last_error = $3
+				)
 				ON CONFLICT (raw_event_id, normalizer_version)
 				DO UPDATE SET status = 'queued', retry_at = NULL, attempts = 0,
 				              lease_owner = '', lease_expires_at = NULL, fencing_token = NULL,
-				              last_error = '', updated_at = now()`,
-			rawID, normalizerVersion); err != nil {
+				              last_error = '', updated_at = now()
+				WHERE normalization_jobs.last_error <> $3`,
+			rawID, normalizerVersion, LegacyActorQuarantineReason); err != nil {
 			return false, fmt.Errorf("enqueue raw event normalization: %w", err)
 		}
 	}
@@ -1269,11 +1275,21 @@ func upsertRawEvent(ctx context.Context, tx pgx.Tx, raw event.RawEvent, actorJSO
 			              END,
 			              payload_schema_version = EXCLUDED.payload_schema_version,
 			              observed_at = now()
+			WHERE NOT EXISTS (
+				SELECT 1 FROM normalization_jobs quarantine
+				WHERE quarantine.raw_event_id = raw_events.id
+				  AND quarantine.status = 'failed'
+				  AND quarantine.last_error = $10
+			)
 			RETURNING id, actor_keys`
 	}
-	err := tx.QueryRow(ctx, query, eventID, raw.ForgeInstanceID, raw.ExternalID,
+	queryArgs := []any{eventID, raw.ForgeInstanceID, raw.ExternalID,
 		string(raw.Source), string(raw.Kind), raw.OccurredAt, raw.Payload, actorJSON,
-		raw.PayloadSchemaVersion).Scan(&eventID, &storedActors)
+		raw.PayloadSchemaVersion}
+	if successful {
+		queryArgs = append(queryArgs, LegacyActorQuarantineReason)
+	}
+	err := tx.QueryRow(ctx, query, queryArgs...).Scan(&eventID, &storedActors)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `
 			SELECT id FROM raw_events
