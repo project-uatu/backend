@@ -76,6 +76,7 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		"/v1/persons/{id}/identity-claims",
 		"/v1/persons/{id}/rename",
 		"/v1/persons/{id}/split",
+		"/v1/persons/{id}/merge",
 		"/v1/persons/{id}/sync",
 		"/v1/persons/{id}/activity",
 		"/v1/persons/{id}/summary",
@@ -107,6 +108,7 @@ func apiRouteAllow(pattern string) string {
 	case "/v1/persons/{id}/identity-claims",
 		"/v1/persons/{id}/rename",
 		"/v1/persons/{id}/split",
+		"/v1/persons/{id}/merge",
 		"/v1/persons/{id}/sync":
 		return "POST"
 	case "/v1/persons/{id}/activity",

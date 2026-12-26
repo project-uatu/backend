@@ -119,7 +119,10 @@ generation-aware re-normalization. It also requires an `Idempotency-Key`.
 `POST /v1/persons/{id}/split` moves selected identity keys to a new or existing
 person without merging collection jobs or checkpoints, and queues generation-aware
 re-normalization. It also requires an `Idempotency-Key`.
-Unsupported methods return `405` with an `Allow` header.
+`POST /v1/persons/{id}/merge` soft-retires the source person into a target,
+moves identities with conflict checks, preserves raw evidence, and queues a fresh
+collection plan and generation-aware re-normalization. It also requires an
+`Idempotency-Key`. Unsupported methods return `405` with an `Allow` header.
 
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
