@@ -244,6 +244,9 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 				)
 			)
 		)
+		AND NOT EXISTS (
+			SELECT 1 FROM privacy_states ps
+			WHERE ps.person_id = ep.person_id AND ps.takedown_at IS NOT NULL)
 		ORDER BY ne.action_key, ep.person_id, ep.role
 		FOR UPDATE OF ne`, claim.RawEventID, identityGeneration)
 	if err != nil {
@@ -587,14 +590,20 @@ func resolveActor(ctx context.Context, q actorResolver, actor event.Actor) (pers
 			SELECT ia.person_id, ia.claim_id
 			FROM identity_keys ik
 			JOIN identity_assignments ia ON ia.identity_key_id = ik.id
-			WHERE ik.forge_instance_id IS NULL AND ik.kind = $1 AND ik.normalized_value = $2`,
+			WHERE ik.forge_instance_id IS NULL AND ik.kind = $1 AND ik.normalized_value = $2
+			  AND NOT EXISTS (
+				SELECT 1 FROM privacy_states ps
+				WHERE ps.person_id = ia.person_id AND ps.takedown_at IS NOT NULL)`,
 			actor.Key.IdentityKey.Kind, normalized).Scan(&result.personID, &result.claimID)
 	} else {
 		err = q.QueryRow(ctx, `
 			SELECT ia.person_id, ia.claim_id
 			FROM identity_keys ik
 			JOIN identity_assignments ia ON ia.identity_key_id = ik.id
-			WHERE ik.forge_instance_id = $1 AND ik.kind = $2 AND ik.normalized_value = $3`,
+			WHERE ik.forge_instance_id = $1 AND ik.kind = $2 AND ik.normalized_value = $3
+			  AND NOT EXISTS (
+				SELECT 1 FROM privacy_states ps
+				WHERE ps.person_id = ia.person_id AND ps.takedown_at IS NOT NULL)`,
 			*actor.Key.ForgeInstanceID, actor.Key.IdentityKey.Kind, normalized).
 			Scan(&result.personID, &result.claimID)
 	}

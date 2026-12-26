@@ -237,6 +237,9 @@ func (s *Store) ReplaceNormalizedActions(ctx context.Context, rawEventID uuid.UU
 		JOIN event_people ep ON ep.normalized_event_id = ne.id
 		WHERE ne.raw_event_id = $1
 		  AND (ne.is_current OR ne.normalizer_version = $2)
+		  AND NOT EXISTS (
+			SELECT 1 FROM privacy_states ps
+			WHERE ps.person_id = ep.person_id AND ps.takedown_at IS NOT NULL)
 		ORDER BY ne.action_key, ep.person_id, ep.role
 		FOR UPDATE OF ne`, rawEventID, version)
 	if err != nil {
@@ -352,6 +355,10 @@ func (s *Store) ReplaceEventPeople(ctx context.Context, eventID uuid.UUID, peopl
 			WHERE EXISTS (
 				SELECT 1 FROM identity_assignments
 				WHERE claim_id = $5 AND person_id = $2
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM privacy_states ps
+				WHERE ps.person_id = $2 AND ps.takedown_at IS NOT NULL
 			)
 			ON CONFLICT (normalized_event_id, person_id, role)
 			DO UPDATE SET occurred_at = EXCLUDED.occurred_at,

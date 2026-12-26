@@ -339,6 +339,61 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/takedown:
+    post:
+      operationId: takedownIdentity
+      summary: Take down a person and stop collection
+      description: >
+        Hides current derived associations and cancels collection while preserving
+        raw evidence under the configured retention policy and any legal hold.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrivacyTakedownRequest"
+      responses:
+        "201":
+          description: Takedown recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyTakedownResponse"
+        "200":
+          description: Takedown replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrivacyTakedownResponse"
+        "400":
+          description: Invalid takedown request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Person not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Privacy or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/sync:
     post:
       operationId: requestPersonSync
@@ -694,6 +749,70 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    PrivacyRetentionPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        raw_days:
+          type: integer
+          minimum: 0
+          maximum: 36500
+          default: 90
+        derived_days:
+          type: integer
+          minimum: 0
+          maximum: 36500
+          default: 30
+        audit_days:
+          type: integer
+          minimum: 0
+          maximum: 36500
+          default: 365
+        backup_days:
+          type: integer
+          minimum: 0
+          maximum: 36500
+          default: 35
+    PrivacyTakedownRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        legal_hold_until:
+          type: string
+          format: date-time
+        retention_policy:
+          $ref: "#/components/schemas/PrivacyRetentionPolicy"
+    PrivacyTakedown:
+      type: object
+      additionalProperties: false
+      required: [operation_id, person_id, takedown_at, deletion_state]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        person_id:
+          type: string
+          format: uuid
+        takedown_at:
+          type: string
+          format: date-time
+        deletion_state:
+          type: string
+          enum: [takedown_pending, takedown_complete, deleted]
+        legal_hold_until:
+          type: string
+          format: date-time
+    PrivacyTakedownResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/PrivacyTakedown"
     IdentityMergeRequest:
       type: object
       additionalProperties: false

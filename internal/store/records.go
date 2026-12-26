@@ -574,7 +574,10 @@ func moveEventPeople(ctx context.Context, tx pgx.Tx, identityKeyID, fromPersonID
 		FROM identity_claims previous_claim
 		WHERE previous.identity_claim_id = previous_claim.id
 		  AND previous_claim.identity_key_id = $1
-		  AND previous_claim.person_id = $2`,
+		  AND previous_claim.person_id = $2
+		  AND NOT EXISTS (
+			SELECT 1 FROM privacy_states ps
+			WHERE ps.person_id = $3 AND ps.takedown_at IS NOT NULL)`,
 		identityKeyID, fromPersonID, toPersonID, claimID)
 	if err != nil {
 		return fmt.Errorf("move event person links during identity reassignment: %w", err)
