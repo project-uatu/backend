@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0](https://github.com/project-uatu/backend/compare/v0.4.0...v0.5.0) (2026-12-26)
+
+
+### Features
+
+* accept identity claims with normalization generations ([#68](https://github.com/project-uatu/backend/issues/68)) ([d3b944d](https://github.com/project-uatu/backend/commit/d3b944d221872acf5a28c7e8c172ccde65078fed))
+* add identity normalization generations ([#67](https://github.com/project-uatu/backend/issues/67)) ([36c73a1](https://github.com/project-uatu/backend/commit/36c73a1d628de11481b4aa49eebfe06229b7cc5e))
+* add identity operation audit foundation ([#64](https://github.com/project-uatu/backend/issues/64)) ([f095f5e](https://github.com/project-uatu/backend/commit/f095f5e0f074951865464cbdc599c27428359708))
+* add privacy takedown lifecycle ([#73](https://github.com/project-uatu/backend/issues/73)) ([a9c99a3](https://github.com/project-uatu/backend/commit/a9c99a3597bc21c0070e10ee109ac038b8ba2c0a))
+* merge identities with conflict checks ([#71](https://github.com/project-uatu/backend/issues/71)) ([885fe14](https://github.com/project-uatu/backend/commit/885fe14d15eba484910777624b1ba62a1fbcb03b))
+* rename identities with audited aliases ([#69](https://github.com/project-uatu/backend/issues/69)) ([712feeb](https://github.com/project-uatu/backend/commit/712feebbc8af6025cd05bcaf21db4d7df1f6ae1c))
+* split identity assignments safely ([#70](https://github.com/project-uatu/backend/issues/70)) ([f2ff015](https://github.com/project-uatu/backend/commit/f2ff01510d79c4e792f8909009a868b45baae7d6))
+* submit identity claims without reassignment ([#66](https://github.com/project-uatu/backend/issues/66)) ([e8fdfe6](https://github.com/project-uatu/backend/commit/e8fdfe671eff49870d6322e18b68358e8b293ea5))
+
 ## [0.4.0](https://github.com/project-uatu/backend/compare/v0.3.1...v0.4.0) (2026-12-25)
 
 
