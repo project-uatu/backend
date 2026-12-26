@@ -122,7 +122,12 @@ re-normalization. It also requires an `Idempotency-Key`.
 `POST /v1/persons/{id}/merge` soft-retires the source person into a target,
 moves identities with conflict checks, preserves raw evidence, and queues a fresh
 collection plan and generation-aware re-normalization. It also requires an
-`Idempotency-Key`. Unsupported methods return `405` with an `Allow` header.
+`Idempotency-Key`.
+`POST /v1/persons/{id}/takedown` stops collection and hides current derived
+associations while preserving raw evidence under the configured retention policy
+and any legal hold. It requires an `Idempotency-Key` and a reason; retention
+policy and legal-hold fields are optional. Unsupported methods return `405` with
+an `Allow` header.
 
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
