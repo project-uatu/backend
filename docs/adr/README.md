@@ -38,3 +38,4 @@ an ADR unless they change an architectural contract.
 | [0015: Persistent upstream failures for one repository](0015-persistent-repository-failures.md) | Accepted |
 | [0016: Collection progress in the API](0016-collection-progress.md) | Accepted |
 | [0017: Audited identity administration and re-normalization](0017-identity-administration.md) | Accepted |
+| [0018: Privacy lifecycle, retention and deletion](0018-privacy-lifecycle.md) | Accepted |
