@@ -283,6 +283,62 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/merge:
+    post:
+      operationId: mergeIdentity
+      summary: Merge one person into another
+      description: >
+        Soft-retires the source person, moves identity assignments with conflict
+        checks, preserves raw evidence, and queues a fresh collection plan and
+        generation-aware re-normalization under ADR 0017.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityMergeRequest"
+      responses:
+        "201":
+          description: Identity merge recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityMergeResponse"
+        "200":
+          description: Identity merge replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentityMergeResponse"
+        "400":
+          description: Invalid merge request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Person not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Identity, duplicate-state or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/sync:
     post:
       operationId: requestPersonSync
@@ -638,6 +694,47 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    IdentityMergeRequest:
+      type: object
+      additionalProperties: false
+      required: [target_person_id]
+      properties:
+        target_person_id:
+          type: string
+          format: uuid
+    IdentityMerge:
+      type: object
+      additionalProperties: false
+      required: [operation_id, source_person_id, target_person_id, claim_ids, normalizer_version, collection_job_ids]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        source_person_id:
+          type: string
+          format: uuid
+        target_person_id:
+          type: string
+          format: uuid
+        claim_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        normalizer_version:
+          type: integer
+          minimum: 1
+        collection_job_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    IdentityMergeResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IdentityMerge"
     IdentitySplitKey:
       type: object
       additionalProperties: false
