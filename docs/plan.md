@@ -332,10 +332,10 @@ Accept an ADR for audited merges/splits, evidence changes and deletion semantics
 
 Planning status: [ADR 0017](adr/0017-identity-administration.md) is Accepted.
 Identity administration and re-normalization will be implemented in bounded
-changes. [ADR 0018](adr/0018-privacy-lifecycle.md) proposes the privacy lifecycle,
-retention and deletion contract and is awaiting maintainer acceptance. Takedown,
-export/redaction, retention, deletion, backups and public profile redistribution
-remain blocked until that ADR is accepted.
+changes. [ADR 0018](adr/0018-privacy-lifecycle.md) is Accepted. Privacy lifecycle
+implementation follows in bounded changes after this documentation PR is merged.
+Public profile redistribution remains blocked until a separate privacy and terms
+decision is accepted.
 
 Acceptance:
 - Provide authenticated merge/split, rename and claim/conflict operations.

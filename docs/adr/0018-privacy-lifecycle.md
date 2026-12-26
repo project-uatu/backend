@@ -1,13 +1,13 @@
 # 0018: Privacy lifecycle, retention and deletion
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-26
 
 Issue: [#10](https://github.com/project-uatu/backend/issues/10)
 
-Decision authority: Proposed for maintainer acceptance. Implementation requires
-this ADR to become Accepted.
+Decision authority: Accepted by the maintainer on 2026-12-26. Implementation
+follows in separate changes after this acceptance.
 
 Prerequisites: [ADR 0004](0004-person-identity-event-model.md),
 [ADR 0007](0007-versioned-person-api.md),
@@ -77,10 +77,10 @@ contain raw identity values, email addresses or source payloads.
 
 ### Retention and deletion
 
-The following are proposed defaults. They become effective only when accepted
-and configured by the operator; a legal hold suspends deletion, not takedown.
+The following defaults require operator configuration. A legal hold suspends
+deletion, not takedown.
 
-| Data class | Proposed retention after takedown |
+| Data class | Default retention after takedown |
 |---|---|
 | Raw identities and source payloads | 90 days |
 | Derived normalized events, associations, counts and collection state | 30 days |
