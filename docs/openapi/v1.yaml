@@ -228,6 +228,61 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/split:
+    post:
+      operationId: splitIdentity
+      summary: Split selected identity keys to a new or existing person
+      description: >
+        Moves only the selected identity assignments and queues generation-aware
+        re-normalization. Person-scoped collection jobs and checkpoints are not merged.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentitySplitRequest"
+      responses:
+        "201":
+          description: Identity split recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentitySplitResponse"
+        "200":
+          description: Identity split replayed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentitySplitResponse"
+        "400":
+          description: Invalid split request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Person, forge or identity key not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Identity or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/sync:
     post:
       operationId: requestPersonSync
@@ -583,6 +638,68 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    IdentitySplitKey:
+      type: object
+      additionalProperties: false
+      required: [kind, value]
+      properties:
+        kind:
+          type: string
+          enum: [login, email, account_id]
+        value:
+          type: string
+          minLength: 1
+          maxLength: 320
+        forge:
+          type: string
+          description: Forge host for login and account_id keys; must be omitted for global email keys.
+    IdentitySplitRequest:
+      type: object
+      additionalProperties: false
+      required: [keys]
+      properties:
+        target_person_id:
+          type: string
+          format: uuid
+          description: Existing target person. Omit to create a new person.
+        display_name:
+          type: string
+          maxLength: 200
+          description: Display name for a newly created target person.
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/IdentitySplitKey"
+    IdentitySplit:
+      type: object
+      additionalProperties: false
+      required: [operation_id, source_person_id, target_person_id, claim_ids, normalizer_version]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        source_person_id:
+          type: string
+          format: uuid
+        target_person_id:
+          type: string
+          format: uuid
+        claim_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        normalizer_version:
+          type: integer
+          minimum: 1
+    IdentitySplitResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IdentitySplit"
     IdentityRenameRequest:
       type: object
       additionalProperties: false
