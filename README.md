@@ -180,7 +180,7 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure supports matching schema versions 022, 023 or 024 and requires independent
+procedure supports matching schema versions 022 through 025 and requires independent
 evidence of the final revision.
 This migration enables no automatic deletion.
 
@@ -254,8 +254,17 @@ Collection skips events matching an erased source ID or normalized actor,
 including matches on another contributor's scan. Suppression fingerprints
 are restricted personal data. Shared originals stay intact until all recorded
 owners have completed derived cleanup and reached their raw deadlines without
-a hold. Unresolved cases require review. Audit minimization and production
-execution remain pending.
+a hold. Unresolved cases require review.
+
+Migration 025 adds an [audit retention drill](docs/restore.md#audit-retention-drill).
+After derived cleanup, the raw deadline (default 90 days from takedown)
+allows removal of free-text evidence and released held names. The drill
+replaces operator, request and idempotency identifiers with fingerprints.
+After raw cleanup and the audit deadline (default 365 days), it also clears
+operator and request fingerprints and the audit timestamp. Restricted replay
+tombstones preserve the original safe response and prevent key reuse.
+Production cleanup remains disabled. Allow time during migration for a
+unique index build on `identity_operations`.
 
 **Private export procedure (migration 019).** Use the operator bearer credential
 on both requests. Verify the recipient and purpose before creating an export.
@@ -299,7 +308,7 @@ Raw payloads, identity assignments and source logins are unchanged.
 
 Under an active legal hold, the original name is retained separately in
 `privacy_held_names`. Restrict database access to this table and its backups.
-Hold release alone does not erase this evidence; staged deletion is pending.
+Hold release alone does not erase this evidence.
 Use `privacy_revisions` for the combined installation history of takedowns,
 retention changes and redactions. Reconcile redactions before reopening a
 restore, including those for people without a takedown.
