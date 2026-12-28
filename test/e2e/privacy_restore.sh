@@ -69,12 +69,30 @@ check_fenced() {
 }
 digest=$(shasum -a 256 "$work/candidate.dump" | cut -d' ' -f1)
 backup=$(sql -c 'SELECT gen_random_uuid()')
-sql -v id="$backup" -v captured="$capture" -v digest="$digest" <<'SQL'
+expired_root=00000000-0000-0000-0000-000000000099
+expired_copy=00000000-0000-0000-0000-000000000098
+destroyed_root=00000000-0000-0000-0000-000000000100
+destroyed_copy=00000000-0000-0000-0000-000000000101
+sql -v id="$backup" -v captured="$capture" -v digest="$digest" \
+    -v expired_root="$expired_root" -v expired_copy="$expired_copy" \
+    -v destroyed_root="$destroyed_root" -v destroyed_copy="$destroyed_copy" <<'SQL'
 INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
 SELECT :'id', :'id', installation_id, revision, :'captured', :'digest' FROM privacy_installation;
 INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
-SELECT '00000000-0000-0000-0000-000000000099','00000000-0000-0000-0000-000000000099',
-       installation_id, revision, now() - interval '40 days', :'digest' FROM privacy_installation;
+SELECT :'expired_root', :'expired_root', installation_id, revision,
+       :'captured'::text::timestamptz - interval '40 days', :'digest' FROM privacy_installation;
+INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
+SELECT :'expired_copy', :'expired_root', installation_id, revision,
+       :'captured'::text::timestamptz - interval '40 days', :'digest' FROM privacy_installation;
+INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
+SELECT :'destroyed_root', :'destroyed_root', installation_id, revision, :'captured', :'digest'
+FROM privacy_installation;
+INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
+SELECT :'destroyed_copy', :'destroyed_root', installation_id, revision, :'captured', :'digest'
+FROM privacy_installation;
+INSERT INTO privacy_backup_destructions (backup_id, receipt)
+SELECT :'destroyed_root'::uuid, gen_random_uuid()
+UNION ALL SELECT :'destroyed_copy'::uuid, gen_random_uuid();
 INSERT INTO identity_operations (id, kind, person_id, idempotency_key, request_hash, actor, normalizer_version)
 SELECT gen_random_uuid(), 'takedown', id, 'after', repeat('c',64), 'drill', 1002
 FROM persons WHERE display_name = 'Private';
@@ -114,13 +132,17 @@ reject() {
 reject 'authority mismatch' "$installation" 4 "$backup" "$digest"
 reject 'authority mismatch' "$installation" 3 "$backup" "wrong"
 reject 'authority mismatch' "$backup" 3 "$backup" "$digest"
-reject 'authority mismatch' "$installation" 3 00000000-0000-0000-0000-000000000099 "$digest"
+reject 'authority mismatch' "$installation" 3 "$expired_root" "$digest"
 sql -c "UPDATE persons SET merged_into='00000000-0000-0000-0000-000000000003' WHERE display_name='Private'"
 reject 'identity mapping' "$installation" 3 "$backup" "$digest"
 sql -c 'UPDATE persons SET merged_into=NULL'
 sql -c 'UPDATE uatu_authority.privacy_installation SET revision=4'
 reject 'missing or divergent' "$installation" 4 "$backup" "$digest"
 sql -c 'UPDATE uatu_authority.privacy_installation SET revision=3'
+reject 'authority mismatch' "$installation" 3 "$expired_copy" "$digest"
+check_fenced
+reject 'authority mismatch' "$installation" 3 "$destroyed_copy" "$digest"
+check_fenced
 sql -c "ALTER TABLE jobs ADD CONSTRAINT drill_interrupt CHECK (status <> 'canceled')"
 reject 'drill_interrupt' "$installation" 3 "$backup" "$digest"
 check_fenced
@@ -143,6 +165,9 @@ for attempt in 1 2; do
         AND EXISTS (SELECT 1 FROM privacy_ledger_events WHERE revision=2)
         AND EXISTS (SELECT 1 FROM privacy_ledger_claims WHERE revision=2)
         AND NOT EXISTS (SELECT 1 FROM privacy_exports)
-        AND EXISTS (SELECT 1 FROM jobs WHERE status='canceled' AND fencing_token IS NULL)") == t ]]
+        AND EXISTS (SELECT 1 FROM jobs WHERE status='canceled' AND fencing_token IS NULL)
+        AND (SELECT count(*) FROM privacy_backup_destructions) = 2
+        AND (SELECT count(*) FROM privacy_backup_inventory
+             WHERE chain_id = '$destroyed_root' AND chain_destroyed) = 2") == t ]]
 done
 echo "Offline restore drill passed"

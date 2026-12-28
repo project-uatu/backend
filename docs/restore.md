@@ -194,9 +194,12 @@ The drill creates and removes a uniquely named database. It dumps a synthetic
 pre-existing deletion tombstone, advances the source with a takedown, hold
 and redaction, restores the old dump and tests stale authority, missing
 history, wrong digest, foreign installation, expiration, identity drift,
-rollback and repeated reconciliation. It checks retained raw evidence,
-suppression, lease cancellation, artifact removal and startup rejection in
-both modes. The identity move drill also verifies approval on a fresh final
+rollback and repeated reconciliation. It registers an expired root and copy,
+a fully destroyed chain, and rejects both ineligible recovery points. Later
+destruction receipts are replayed and checked across the whole chain. The
+drill checks retained raw evidence, suppression, lease cancellation, artifact
+removal and startup rejection in both modes. The identity move drill also
+verifies approval on a fresh final
 database and rejection of a subsequent copy. These drills do not test a real
 deletion worker, failover freshness, shared-record erasure, or deployment
 fencing. Those release checks remain outstanding.

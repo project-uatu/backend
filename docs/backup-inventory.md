@@ -56,3 +56,5 @@ INSERT INTO privacy_backup_destructions (backup_id, receipt) VALUES ($1, $2);
 `chain_destroyed` requires a receipt for every registered member. Retain the
 receipts and suppression history. Never reopen a restored database based on
 the inventory alone. Reconciliation and explicit operator approval are required.
+The [disposable restore drill](restore.md#disposable-drill) covers expired
+copies, destroyed chains and receipt replay after reconciliation.
