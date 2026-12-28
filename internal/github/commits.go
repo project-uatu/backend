@@ -80,12 +80,16 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 	repositorySet := commit.RepositorySetHash(request.KnownRepositories)
 	repositorySetChanged := cursor.RepositorySet != "" && cursor.RepositorySet != repositorySet
 	if repositorySetChanged {
-		cursor = commit.Cursor{Page: 1, RepositorySet: repositorySet}
+		cursor = commit.Cursor{Page: 1, PageSize: cursor.PageSize, RepositorySet: repositorySet}
 	} else {
 		cursor.RepositorySet = repositorySet
 	}
+	cursor.PageSize, err = request.BoundedPageSize(cursor.PageSize, commit.PageSize)
+	if err != nil {
+		return event.Page{}, event.FetchReport{}, err
+	}
 	report := event.FetchReport{
-		RateLimitBucket: commitBucket, CoverageScope: commit.CoverageScope("github", c.maxRepos, c.maxPages),
+		RateLimitBucket: commitBucket, CoverageScope: commit.CoverageScope("github", c.maxRepos, c.maxPages, cursor.PageSize),
 		TraversedRepositories: append([]string{}, repositories...),
 	}
 	if (request.Cursor == "" || repositorySetChanged) && capped {
@@ -158,7 +162,7 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 		return page, report, err
 	}
 	values := url.Values{
-		"per_page": {"100"},
+		"per_page": {strconv.Itoa(cursor.PageSize)},
 		"page":     {strconv.Itoa(cursor.Page)},
 		"author":   {filters[cursor.AuthorFilter]},
 	}

@@ -26,13 +26,11 @@ const historySource event.Source = "github_history"
 
 const historyCoverageScope = "authored issues, pull requests and reviews: public search; releases: known public repositories only"
 
-const searchPageSize = 100
-
-const maxSearchPages = 10
-
-// maxReleasePages is the last page of 100 releases GitHub serves for one
-// repository; it rejects anything past the first 10,000 with HTTP 422.
-const maxReleasePages = 100
+const (
+	maxPageSize  = 100
+	searchLimit  = 1000
+	releaseLimit = 10000
+)
 
 // StatusError reports a GitHub response status without including its body.
 type StatusError struct {
@@ -97,6 +95,7 @@ type scanTask struct {
 }
 
 type scanState struct {
+	PageSize         int        `json:"page_size,omitempty"`
 	Tasks            []scanTask `json:"tasks"`
 	Repos            []string   `json:"repos,omitempty"`
 	Login            string     `json:"login"`
@@ -357,9 +356,12 @@ func decodeScanState(request event.PageRequest) (scanState, error) {
 		}
 		state.Tasks, state.Repos, state.Stage, state.Updated = stored.Tasks, stored.Repos, stored.Stage, stored.Updated
 		state.NodeID = stored.NodeID
+		state.PageSize = stored.PageSize
 		state.AccountCreatedAt = stored.AccountCreatedAt
 	}
-	return state, nil
+	size, err := request.BoundedPageSize(state.PageSize, maxPageSize)
+	state.PageSize = size
+	return state, err
 }
 
 func (c *HistoryConnector) fetchCurrentAccount(ctx context.Context, state *scanState, report *event.FetchReport) error {
@@ -435,8 +437,8 @@ func (c *HistoryConnector) advanceStage(state *scanState, request event.PageRequ
 }
 
 func (c *HistoryConnector) fetchOwnedRepos(ctx context.Context, request event.PageRequest, state *scanState, task scanTask, report *event.FetchReport) ([]event.RawEvent, error) {
-	target := fmt.Sprintf("%s/users/%s/repos?type=owner&sort=updated&direction=desc&per_page=100&page=%d",
-		c.client.baseURL, url.PathEscape(state.Login), task.Page)
+	target := fmt.Sprintf("%s/users/%s/repos?type=owner&sort=updated&direction=desc&per_page=%d&page=%d",
+		c.client.baseURL, url.PathEscape(state.Login), state.PageSize, task.Page)
 	body, upstreamReport, err := c.client.do(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
@@ -455,7 +457,7 @@ func (c *HistoryConnector) fetchOwnedRepos(ctx context.Context, request event.Pa
 			addRepo(state, repo.FullName)
 		}
 	}
-	if len(repos) < 100 {
+	if len(repos) < state.PageSize {
 		popTask(state)
 	} else {
 		state.Tasks[0].Page++
@@ -487,7 +489,7 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 		query = "is:pr reviewed-by:" + state.Login
 	}
 	query += " is:public " + dateQualifier + ":" + task.Start + ".." + task.End
-	values := url.Values{"q": {query}, "per_page": {strconv.Itoa(searchPageSize)}, "page": {strconv.Itoa(max(task.Page, 1))}}
+	values := url.Values{"q": {query}, "per_page": {strconv.Itoa(state.PageSize)}, "page": {strconv.Itoa(max(task.Page, 1))}}
 	target := c.client.baseURL + "/search/issues?" + values.Encode()
 	body, headers, upstreamReport, err := c.client.doWithHeaders(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
@@ -526,7 +528,7 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 	generatedTasks := append([]scanTask(nil), state.Tasks[1+len(queuedTasks):]...)
 	state.Tasks = append(state.Tasks[:1], queuedTasks...)
 
-	needsSplit := result.IncompleteResults || result.TotalCount >= searchPageSize*maxSearchPages
+	needsSplit := result.IncompleteResults || result.TotalCount >= searchLimit
 	if needsSplit {
 		if !start.Before(end) {
 			report.Gaps = append(report.Gaps, event.Gap{
@@ -543,6 +545,7 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 		return events, nil
 	}
 	currentPage := max(task.Page, 1)
+	maxSearchPages := (searchLimit + state.PageSize - 1) / state.PageSize
 	nextPage, hasNext := nextSearchPage(headers)
 	hasNextLink := forgehttp.HasNextPage(headers)
 	if hasNext && nextPage == currentPage+1 && nextPage <= maxSearchPages {
@@ -556,7 +559,7 @@ func (c *HistoryConnector) fetchSearch(ctx context.Context, request event.PageRe
 		outOfRange := currentPage > maxSearchPages
 		scanned := 0
 		if !outOfRange {
-			scanned = (currentPage-1)*searchPageSize + len(result.Items)
+			scanned = (currentPage-1)*state.PageSize + len(result.Items)
 		}
 		if hasNextLink || outOfRange || scanned < result.TotalCount {
 			report.Gaps = append(report.Gaps, event.Gap{
@@ -757,8 +760,8 @@ func issueRawEvent(request event.PageRequest, record searchRecord, taskKind stri
 }
 
 func (c *HistoryConnector) fetchReviews(ctx context.Context, request event.PageRequest, state *scanState, task scanTask, report *event.FetchReport) ([]event.RawEvent, error) {
-	target := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews?per_page=100&page=%d",
-		c.client.baseURL, url.PathEscape(task.Owner), url.PathEscape(task.Repo), task.Number, task.Page)
+	target := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/reviews?per_page=%d&page=%d",
+		c.client.baseURL, url.PathEscape(task.Owner), url.PathEscape(task.Repo), task.Number, state.PageSize, task.Page)
 	body, upstreamReport, err := c.client.do(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
@@ -798,7 +801,7 @@ func (c *HistoryConnector) fetchReviews(ctx context.Context, request event.PageR
 			}, Role: "reviewer"}},
 		})
 	}
-	if len(reviews) < 100 {
+	if len(reviews) < state.PageSize {
 		popTask(state)
 	} else {
 		state.Tasks[0].Page++
@@ -812,12 +815,13 @@ func (c *HistoryConnector) fetchReleases(ctx context.Context, request event.Page
 		popTask(state)
 		return nil, nil
 	}
+	maxReleasePages := (releaseLimit + state.PageSize - 1) / state.PageSize
 	if task.Page > maxReleasePages {
 		// A cursor saved by an earlier release can already point past the limit.
 		return nil, releaseLimitGap(request, state, report)
 	}
-	target := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100&page=%d",
-		c.client.baseURL, url.PathEscape(owner), url.PathEscape(repo), task.Page)
+	target := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=%d&page=%d",
+		c.client.baseURL, url.PathEscape(owner), url.PathEscape(repo), state.PageSize, task.Page)
 	body, headers, upstreamReport, err := c.client.doWithHeaders(ctx, http.MethodGet, target, nil, report.RateLimitBucket)
 	mergeReport(report, upstreamReport)
 	if err != nil {
@@ -862,7 +866,7 @@ func (c *HistoryConnector) fetchReleases(ctx context.Context, request event.Page
 		})
 	}
 	switch {
-	case len(releases) < 100 || allOlderThanWindow:
+	case len(releases) < state.PageSize || allOlderThanWindow:
 		popTask(state)
 	case task.Page < maxReleasePages:
 		state.Tasks[0].Page++

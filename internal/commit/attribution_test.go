@@ -201,11 +201,11 @@ func TestRepositorySetHash_doesNotPersistRepositoryPaths(t *testing.T) {
 }
 
 func TestCoverageScope_disclosesGitHubAuthorFiltering(t *testing.T) {
-	githubScope := CoverageScope("github", 50, 20)
+	githubScope := CoverageScope("github", 50, 20, PageSize)
 	if !strings.Contains(githubScope, "co-author-only") {
 		t.Errorf("CoverageScope(github) = %q; want co-author limitation", githubScope)
 	}
-	if strings.Contains(CoverageScope("gitlab", 50, 20), "co-author-only") {
+	if strings.Contains(CoverageScope("gitlab", 50, 20, PageSize), "co-author-only") {
 		t.Error("CoverageScope(gitlab) reports a GitHub-only limitation")
 	}
 }

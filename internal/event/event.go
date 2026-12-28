@@ -62,6 +62,25 @@ type PageRequest struct {
 	LastAttempt bool
 }
 
+// BoundedPageSize keeps page-number offsets stable when a scan resumes.
+// Older cursors predate saved sizes and used the connector maximum.
+func (r PageRequest) BoundedPageSize(saved, maximum int) (int, error) {
+	size := min(r.PageSize, maximum)
+	if size < 1 {
+		return 0, errors.New("page size must be positive")
+	}
+	if r.Cursor == "" {
+		return size, nil
+	}
+	if saved == 0 {
+		saved = maximum
+	}
+	if saved < 1 || saved > size {
+		return 0, errors.New("cursor page size exceeds request bounds")
+	}
+	return saved, nil
+}
+
 // RawEvent is a source record before normalization.
 type RawEvent struct {
 	ForgeInstanceID      uuid.UUID       `json:"forge_instance_id"`

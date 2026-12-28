@@ -65,6 +65,7 @@ func (c *Connector) Source() event.Source { return Source }
 func (c *Connector) QuotaBucket() string { return quotaBucket }
 
 type scanState struct {
+	PageSize  int        `json:"page_size,omitempty"`
 	Login     string     `json:"login"`
 	AccountID string     `json:"account_id"`
 	Stage     string     `json:"stage"`
@@ -104,13 +105,16 @@ func decodeState(request event.PageRequest) (scanState, error) {
 			state.Login = stored.Login
 		}
 		state.Stage, state.Page = stored.Stage, stored.Page
+		state.PageSize = stored.PageSize
 		state.Start, state.Cutoff, state.Earliest = stored.Start, stored.Cutoff, stored.Earliest
 		if !stored.End.IsZero() {
 			state.End = stored.End
 		}
 		state.Exhausted = stored.Exhausted
 	}
-	return state, nil
+	size, err := request.BoundedPageSize(state.PageSize, pageSize)
+	state.PageSize = size
+	return state, err
 }
 
 func (c *Connector) begin(request event.PageRequest, state *scanState, created time.Time) {
@@ -240,7 +244,7 @@ type activity struct {
 
 func (c *Connector) feed(ctx context.Context, request event.PageRequest, state *scanState, report *event.FetchReport) ([]event.RawEvent, error) {
 	query := url.Values{
-		"only-performed-by": {"true"}, "limit": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(state.Page)},
+		"only-performed-by": {"true"}, "limit": {strconv.Itoa(state.PageSize)}, "page": {strconv.Itoa(state.Page)},
 	}
 	res, upstream, err := c.client.Get(ctx, "/users/"+url.PathEscape(state.Login)+"/activities/feeds", query, quotaBucket)
 	mergeReport(report, upstream)

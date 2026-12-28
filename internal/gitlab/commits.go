@@ -89,12 +89,16 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 	repositorySet := commit.RepositorySetHash(request.KnownRepositories)
 	repositorySetChanged := cursor.RepositorySet != "" && cursor.RepositorySet != repositorySet
 	if repositorySetChanged {
-		cursor = commit.Cursor{Page: 1, RepositorySet: repositorySet}
+		cursor = commit.Cursor{Page: 1, PageSize: cursor.PageSize, RepositorySet: repositorySet}
 	} else {
 		cursor.RepositorySet = repositorySet
 	}
+	cursor.PageSize, err = request.BoundedPageSize(cursor.PageSize, commit.PageSize)
+	if err != nil {
+		return event.Page{}, event.FetchReport{}, err
+	}
 	report := event.FetchReport{
-		RateLimitBucket: quotaBucket, CoverageScope: commit.CoverageScope("gitlab", c.maxRepos, c.maxPages),
+		RateLimitBucket: quotaBucket, CoverageScope: commit.CoverageScope("gitlab", c.maxRepos, c.maxPages, cursor.PageSize),
 		TraversedRepositories: append([]string{}, repositories...),
 	}
 	if (request.Cursor == "" || repositorySetChanged) && capped {
@@ -161,7 +165,7 @@ func (c *CommitConnector) fetchPage(ctx context.Context, request event.PageReque
 	}
 	query := url.Values{
 		"page":     {strconv.Itoa(cursor.Page)},
-		"per_page": {strconv.Itoa(commit.PageSize)},
+		"per_page": {strconv.Itoa(cursor.PageSize)},
 	}
 	window := cursor.Window(request)
 	if !window.From.IsZero() {

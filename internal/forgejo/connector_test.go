@@ -33,6 +33,11 @@ const page1 = `[
 
 func fakeCodeberg(t *testing.T) *httptest.Server {
 	t.Helper()
+	return fakeCodebergLimit(t, "50")
+}
+
+func fakeCodebergLimit(t *testing.T, limit string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("User-Agent") == "" {
 			t.Error("request without User-Agent")
@@ -41,6 +46,9 @@ func fakeCodeberg(t *testing.T) *httptest.Server {
 		case r.URL.Path == "/users/jane_doe":
 			_, _ = w.Write([]byte(`{"id":5,"login":"jane_doe","created":"2020-01-01T00:00:00Z","email":"leak@example.com"}`))
 		case strings.HasSuffix(r.URL.Path, "/activities/feeds"):
+			if got := r.URL.Query().Get("limit"); got != limit {
+				t.Errorf("feed limit = %q, want %q", got, limit)
+			}
 			if r.URL.Query().Get("only-performed-by") != "true" {
 				t.Error("feed must request only own activity")
 			}
@@ -82,12 +90,12 @@ func drain(t *testing.T, c *Connector, request event.PageRequest) ([]event.RawEv
 }
 
 func TestConnector_collectsOnlyPublicOwnActivity(t *testing.T) {
-	server := fakeCodeberg(t)
+	server := fakeCodebergLimit(t, "7")
 	defer server.Close()
 	c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
 	request := event.PageRequest{
 		PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: Source, ScanMode: "backfill",
-		OnboardingLogin: "jane_doe", PageSize: 50,
+		OnboardingLogin: "jane_doe", PageSize: 7,
 	}
 	events, resolved, reports := drain(t, c, request)
 	if resolved == nil || resolved.AccountID != "5" || resolved.CreatedAt.IsZero() {

@@ -93,6 +93,7 @@ type projectInfo struct {
 }
 
 type scanState struct {
+	PageSize  int                    `json:"page_size,omitempty"`
 	Login     string                 `json:"login"`
 	AccountID string                 `json:"account_id"`
 	Tasks     []task                 `json:"tasks"`
@@ -124,6 +125,7 @@ func decodeState(request event.PageRequest) (scanState, error) {
 		if stored.AccountID != "" {
 			state.AccountID = stored.AccountID
 		}
+		state.PageSize = stored.PageSize
 		if stored.Login != "" {
 			state.Login = stored.Login
 		}
@@ -132,7 +134,9 @@ func decodeState(request event.PageRequest) (scanState, error) {
 	if state.Projects == nil {
 		state.Projects = map[string]projectInfo{}
 	}
-	return state, nil
+	size, err := request.BoundedPageSize(state.PageSize, pageSize)
+	state.PageSize = size
+	return state, err
 }
 
 // FetchPage performs one bounded upstream request.
@@ -262,7 +266,7 @@ func (c *Connector) plan(request event.PageRequest, state *scanState, created ti
 func pop(state *scanState) { state.Tasks = state.Tasks[1:] }
 
 func advance(state *scanState, got int) {
-	if got < pageSize {
+	if got < state.PageSize {
 		pop(state)
 		return
 	}
@@ -314,7 +318,7 @@ func (c *Connector) list(ctx context.Context, request event.PageRequest, state *
 	query := url.Values{
 		"scope": {"all"}, "author_id": {state.AccountID}, "state": {"all"},
 		"order_by": {"created_at"}, "sort": {"asc"},
-		"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(t.Page)},
+		"per_page": {strconv.Itoa(state.PageSize)}, "page": {strconv.Itoa(t.Page)},
 	}
 	if t.Kind == "issues" {
 		// Confidential issues must never be collected, even with a token.
@@ -356,7 +360,7 @@ func (c *Connector) approvals(ctx context.Context, request event.PageRequest, st
 	query := url.Values{
 		"action": {"approved"}, "target_type": {"merge_request"}, "sort": {"asc"},
 		"after":    {start.AddDate(0, 0, -1).Format("2006-01-02")},
-		"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(t.Page)},
+		"per_page": {strconv.Itoa(state.PageSize)}, "page": {strconv.Itoa(t.Page)},
 	}
 	res, upstream, err := c.client.Get(ctx, "/users/"+url.PathEscape(state.AccountID)+"/events", query, quotaBucket)
 	mergeReport(report, upstream)
@@ -538,7 +542,7 @@ func (c *Connector) releases(ctx context.Context, request event.PageRequest, sta
 		pop(state)
 		return nil, nil
 	}
-	query := url.Values{"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(t.Page)}}
+	query := url.Values{"per_page": {strconv.Itoa(state.PageSize)}, "page": {strconv.Itoa(t.Page)}}
 	res, upstream, err := c.client.Get(ctx, "/projects/"+url.PathEscape(t.Project)+"/releases", query, quotaBucket)
 	mergeReport(report, upstream)
 	var statusErr *forgehttp.StatusError
