@@ -264,6 +264,8 @@ replaces operator, request and idempotency identifiers with fingerprints.
 After raw cleanup and the audit deadline (default 365 days), it also clears
 operator and request fingerprints and the audit timestamp. Restricted replay
 tombstones preserve the original safe response and prevent key reuse.
+For people with shared identity history, the drill processes independent
+privacy operations and leaves identity records intact for review.
 Production cleanup remains disabled. Allow time during migration for a
 unique index build on `identity_operations`.
 

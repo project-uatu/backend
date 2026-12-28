@@ -287,9 +287,18 @@ go test ./internal/store -count=1 -run '^TestAuditRetention' -v
 
 The drill processes up to 100 earlier operations plus its own receipt in
 each transaction. It checks the latest version and hold between batches.
-An operation naming two people sends the case to review. Expiration also
-stops for outstanding normalization or export references. A sweep covers
-the records present at that time; later operations require another sweep.
+If the subject appears on either side of a merge or split, the drill processes
+only that subject's single-person takedown, retention, redaction, deletion,
+deletion check, export and download operations. It preserves the shared
+receipt and all identity operations, including claims and renames that may
+describe moved keys. The other person's records remain unchanged. An active
+hold on the subject stops the sweep. Outstanding normalization or export
+references to eligible operations block expiration.
+
+`more` requests another page. A final `review_required` can mean that
+independent records were processed while shared history remains. Inspect
+`privacy_audit_dispositions` for the affected operation IDs. Never count
+this result as completed erasure. Later operations require another sweep.
 
 At the raw deadline the drill removes evidence, including reasons, and
 released names linked to redaction operations. It fingerprints actor and
@@ -301,6 +310,9 @@ The append-only batch history retains operation IDs and batch timestamps.
 
 The drill verifies retries and conflicts after both stages, restores an
 expired case twice, then reintroduces evidence and expects rejection.
+Additional cases use split receipts in both directions with a hold on the
+other person. They check the retained evidence and expired records together
+through reconciliation and approval.
 Reconciliation requires identical retention history and tombstones.
 If they differ, keep the deployment offline and obtain a verified recovery
 point containing the cleanup.
