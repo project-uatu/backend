@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	IdentityOperationMerge     = "merge"
-	IdentityOperationSplit     = "split"
-	IdentityOperationRename    = "rename"
-	IdentityOperationClaim     = "claim"
-	IdentityOperationTakedown  = "takedown"
-	IdentityOperationExport    = "export"
-	IdentityOperationDownload  = "download"
-	IdentityOperationRedact    = "redact"
-	IdentityOperationDelete    = "delete"
-	IdentityOperationRetention = "retention"
+	IdentityOperationMerge         = "merge"
+	IdentityOperationSplit         = "split"
+	IdentityOperationRename        = "rename"
+	IdentityOperationClaim         = "claim"
+	IdentityOperationTakedown      = "takedown"
+	IdentityOperationExport        = "export"
+	IdentityOperationDownload      = "download"
+	IdentityOperationRedact        = "redact"
+	IdentityOperationDelete        = "delete"
+	IdentityOperationDeletionCheck = "deletion_check"
+	IdentityOperationRetention     = "retention"
 )
 
 // IdentityOperationInput describes one idempotent identity operation. Request
@@ -110,7 +111,8 @@ func identityOperationRequestHash(input IdentityOperationInput) (string, error) 
 func normalizeIdentityOperationInput(input IdentityOperationInput) (IdentityOperationInput, string, error) {
 	switch input.Kind {
 	case IdentityOperationMerge, IdentityOperationSplit, IdentityOperationRename, IdentityOperationClaim,
-		IdentityOperationTakedown, IdentityOperationExport, IdentityOperationDownload, IdentityOperationRedact, IdentityOperationDelete, IdentityOperationRetention:
+		IdentityOperationTakedown, IdentityOperationExport, IdentityOperationDownload, IdentityOperationRedact,
+		IdentityOperationDelete, IdentityOperationDeletionCheck, IdentityOperationRetention:
 	default:
 		return IdentityOperationInput{}, "", errors.New("unsupported identity operation kind")
 	}

@@ -204,6 +204,38 @@ schedule before retrying. Policy replacement preserves holds. Changing a hold
 never resumes collection or restores a profile. Later ledger versions use the
 same person's version 1 claim and event references.
 
+**Deletion deadline checks (migration 021).** An operator scheduler can use
+the read-only `privacy_deletion_schedule` view to find cases for review.
+For example, start each sweep with the following query. For subsequent pages,
+add `AND person_id > $1` using the last UUID returned. Restart at the beginning
+on the next sweep so changes to earlier rows are picked up.
+
+```sql
+SELECT person_id, policy_version, derived_due, outcome
+FROM privacy_deletion_schedule
+WHERE outcome IN ('due', 'review_required')
+ORDER BY person_id
+LIMIT 100;
+```
+
+To record an observation, send an authenticated
+`POST /v1/persons/{id}/deletion-checks` with a fresh `Idempotency-Key` and
+`{"expected_version":1,"reason":"case-42"}` using the observed policy version.
+Use a non-personal case reference. A new check returns `201`. Retrying the same
+key and body returns `200` and the original observation, even after a policy
+change. On `409`, verify the key and reload the current schedule. A missing
+ledger version requires investigation.
+
+- `early` or `held`: wait until `next_check_at` or a policy or hold change.
+- `due`: the derived deadline has passed. Raw and audit deadlines never let
+  a case skip this first stage.
+- `review_required`: investigate state mismatches, unsupported stages or
+  out-of-order deadlines before proceeding.
+
+Checks record an audit operation only. No worker runs automatically. A due
+deadline does not establish that shared evidence can be erased. Destructive
+deletion remains disabled pending the [ADR 0019 restore drills](docs/adr/0019-privacy-recovery.md).
+
 **Private export procedure (migration 019).** Use the operator bearer credential
 on both requests. Verify the recipient and purpose before creating an export.
 
