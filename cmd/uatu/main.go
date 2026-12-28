@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/google/uuid"
 	"github.com/project-uatu/backend/internal/collector"
 	commitnorm "github.com/project-uatu/backend/internal/commit"
 	"github.com/project-uatu/backend/internal/config"
@@ -28,6 +30,8 @@ import (
 const usage = `Usage:
   uatu [serve]             serve stored results over HTTP (default)
   uatu migrate             apply database migrations and exit
+  uatu migrate --authorization=live|recovery --ticket=UUID
+                           authorize first recovery-fence enrollment
   uatu collect [user ...]  collect public contribution history for GitHub users
   uatu collect             process due event work once when no users are configured
   uatu collect --loop      run the event worker until interrupted
@@ -42,6 +46,33 @@ type usageError struct {
 func (e *usageError) Error() string { return e.err.Error() }
 
 func (e *usageError) Unwrap() error { return e.err }
+
+func parseMigrateArgs(args []string) (*store.UpgradeAuthorization, error) {
+	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	purpose := flags.String("authorization", "", "live or recovery")
+	ticket := flags.String("ticket", "", "operator authorization ticket UUID")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if flags.NArg() != 0 {
+		return nil, fmt.Errorf("migrate takes only authorization flags, got %q", flags.Args())
+	}
+	if *purpose == "" && *ticket == "" {
+		return nil, nil
+	}
+	if *purpose == "" || *ticket == "" {
+		return nil, errors.New("migrate authorization requires both --authorization and --ticket")
+	}
+	if *purpose != "live" && *purpose != "recovery" {
+		return nil, fmt.Errorf("invalid migration authorization purpose %q", *purpose)
+	}
+	ticketID, err := uuid.Parse(*ticket)
+	if err != nil {
+		return nil, fmt.Errorf("invalid migration authorization ticket: %w", err)
+	}
+	return &store.UpgradeAuthorization{Purpose: *purpose, TicketID: ticketID}, nil
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -81,10 +112,13 @@ func run(ctx context.Context, args []string, cfg config.Config, logger *slog.Log
 		}
 		return serve(ctx, cfg, logger)
 	case "migrate":
-		if len(args) > 0 {
-			return &usageError{err: fmt.Errorf("migrate takes no arguments, got %q", args)}
+		authorization, err := parseMigrateArgs(args)
+		if err != nil {
+			return &usageError{err: err}
 		}
-		if err := store.Migrate(ctx, storeOptions(cfg)); err != nil {
+		options := storeOptions(cfg)
+		options.UpgradeAuthorization = authorization
+		if err := store.Migrate(ctx, options); err != nil {
 			return err
 		}
 		logger.InfoContext(ctx, "database migrations applied")

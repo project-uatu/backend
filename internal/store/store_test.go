@@ -65,6 +65,7 @@ func TestOpen_serializesConcurrentMigrations(t *testing.T) {
 func TestOpen_migrationConsolidatesActiveCollectionJobs(t *testing.T) {
 	options, cleanup := testDatabase(t)
 	defer cleanup()
+	options.UpgradeAuthorization = &UpgradeAuthorization{Purpose: "live", TicketID: uuid.New()}
 	conn, err := pgx.Connect(t.Context(), options.URL)
 	if err != nil {
 		t.Fatalf("connect to migration test schema: %v", err)
@@ -148,6 +149,7 @@ func TestOpen_migrationConsolidatesActiveCollectionJobs(t *testing.T) {
 func TestOpen_migrationHandlesNullRawEventActorKeys(t *testing.T) {
 	options, cleanup := testDatabase(t)
 	defer cleanup()
+	options.UpgradeAuthorization = &UpgradeAuthorization{Purpose: "live", TicketID: uuid.New()}
 	conn, err := pgx.Connect(t.Context(), options.URL)
 	if err != nil {
 		t.Fatalf("connect to migration test schema: %v", err)

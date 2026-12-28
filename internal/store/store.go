@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +31,14 @@ const (
 	SourceGitHubCommits = "github_commits"
 )
 
+// UpgradeAuthorization authorizes the first recovery-fence enrollment of an
+// existing database. Purpose is either "live" or "recovery"; TicketID identifies
+// the operator's external authorization record.
+type UpgradeAuthorization struct {
+	Purpose  string
+	TicketID uuid.UUID
+}
+
 // Options configures the PostgreSQL connection pool.
 type Options struct {
 	URL            string
@@ -40,6 +49,10 @@ type Options struct {
 	// CommitMaxRepos is the repository selection limit used when scheduling
 	// commit scans. Zero uses the connector default.
 	CommitMaxRepos int
+	// UpgradeAuthorization is required only when migration 027 is first
+	// applied to an existing database. It is not used for fresh or enrolled
+	// databases.
+	UpgradeAuthorization *UpgradeAuthorization
 }
 
 // Store persists source data and person-centric contribution history.
@@ -54,6 +67,14 @@ var ErrSchemaIncompatible = errors.New("database schema is not compatible with t
 
 // ErrRecoveryFenced means the database has no approval for this instance.
 var ErrRecoveryFenced = errors.New("database is fenced pending offline recovery and operator approval")
+
+// ErrUpgradeAuthorizationRequired means an existing database cannot enroll
+// without an explicit live or recovery authorization.
+var ErrUpgradeAuthorizationRequired = errors.New("database upgrade requires explicit live or recovery authorization")
+
+// ErrInvalidUpgradeAuthorization means an authorization has an unknown purpose
+// or missing ticket.
+var ErrInvalidUpgradeAuthorization = errors.New("invalid database upgrade authorization")
 
 // Open connects to PostgreSQL and verifies that the schema contains every
 // migration this release needs. It never changes the schema; run Migrate first.
@@ -89,7 +110,7 @@ func Migrate(ctx context.Context, options Options) error {
 		return err
 	}
 	defer pool.Close()
-	if err := migrate(ctx, pool); err != nil {
+	if err := migrate(ctx, pool, options.UpgradeAuthorization); err != nil {
 		return fmt.Errorf("migrate PostgreSQL database: %w", err)
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 func TestOpen_migrationRemovesRepositoryNamesFromGapReasons(t *testing.T) {
 	options, cleanup := testDatabase(t)
 	defer cleanup()
+	options.UpgradeAuthorization = &UpgradeAuthorization{Purpose: "live", TicketID: uuid.New()}
 	conn, err := pgx.Connect(t.Context(), options.URL)
 	if err != nil {
 		t.Fatalf("connect to migration test schema: %v", err)

@@ -180,8 +180,8 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure supports matching schema versions 022 through 027 and requires independent
-evidence of the final revision. Schemas 026 and 027 support [verified identity
+procedure supports matching schema versions 022 through 028 and requires independent
+evidence of the final revision. Schemas 026 through 028 support [verified identity
 moves](docs/restore.md#identity-moves) to a subsequently taken-down person.
 Ambiguous histories require a newer recovery point.
 This migration enables no automatic deletion.
@@ -456,13 +456,21 @@ once before starting or upgrading them; they refuse to start against a schema
 that lacks a migration they need. Concurrent `migrate` runs are serialized by a
 database lock.
 
-**Recovery fence (migration 027).** Upgrade only a trusted, live installation.
+**Recovery fence (migrations 027–028).** Upgrade only a trusted, live installation.
 PostgreSQL regenerates the database instance ID on a full logical restore.
 `serve` and `collect` check `privacy_runtime_status` at startup and on each
-pool checkout, adding one database query per checkout. A restored copy stays
-offline until [reconciliation and operator approval](docs/restore.md#operator-approval)
-on a new instance. Approval rechecks suppression and erasure on the final
-copy. Repeating `migrate` does not approve a schema 027 restore.
+pool checkout, adding one database query per checkout. An existing database
+upgrading to 027 needs a one-time operator receipt:
+
+```sh
+uatu migrate --authorization=live --ticket="$LIVE_UPGRADE_TICKET"
+```
+
+For a recovery copy, use `--authorization=recovery` instead. That migration
+leaves the runtime fenced until [reconciliation and operator approval](docs/restore.md#operator-approval)
+with a different ticket and the final instance. Fresh installations and already
+enrolled databases use plain `uatu migrate`; repeating `migrate` does not renew
+authorization. Approval rechecks suppression and erasure on the final copy.
 Grant the application role `SELECT` on the status view. Reserve ownership
 and recovery writes for the migration and recovery roles. Keep external
 fencing for all restores, especially physical copies, earlier schemas and

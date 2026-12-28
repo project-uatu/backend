@@ -92,6 +92,45 @@ func TestRun_help(t *testing.T) {
 	}
 }
 
+func TestParseMigrateArgs(t *testing.T) {
+	const ticket = "00000000-0000-0000-0000-000000000001"
+	tests := []struct {
+		name        string
+		args        []string
+		wantPurpose string
+		wantErr     bool
+	}{
+		{name: "plain migration"},
+		{name: "live", args: []string{"--authorization=live", "--ticket=" + ticket}, wantPurpose: "live"},
+		{name: "recovery", args: []string{"--ticket", ticket, "--authorization", "recovery"}, wantPurpose: "recovery"},
+		{name: "positional argument", args: []string{"now"}, wantErr: true},
+		{name: "missing ticket", args: []string{"--authorization=live"}, wantErr: true},
+		{name: "missing purpose", args: []string{"--ticket=" + ticket}, wantErr: true},
+		{name: "invalid purpose", args: []string{"--authorization=other", "--ticket=" + ticket}, wantErr: true},
+		{name: "invalid ticket", args: []string{"--authorization=live", "--ticket=not-a-uuid"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseMigrateArgs(tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseMigrateArgs error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if tt.wantPurpose == "" {
+				if got != nil {
+					t.Fatalf("parseMigrateArgs = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil || got.Purpose != tt.wantPurpose || got.TicketID.String() != ticket {
+				t.Fatalf("parseMigrateArgs = %+v, want purpose %q and ticket %s", got, tt.wantPurpose, ticket)
+			}
+		})
+	}
+}
+
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
