@@ -119,10 +119,12 @@ uatu migrate --authorization=recovery --ticket="$RECOVERY_UPGRADE_TICKET"
 Fresh installations and already enrolled databases use plain `uatu migrate`.
 For a pre-027 recovery, apply the `recovery` authorization to both the isolated
 candidate and the independent authority while both remain offline, then dump
-and load them for reconciliation. Do not substitute `live` authorization for a
-recovery copy. The ticket passed to `approve.sql` below must differ from the
-upgrade ticket and must identify the final runtime instance. Repeating
-`migrate` cannot renew or replace an authorization.
+and load them for reconciliation. Use the same upgrade ticket on both sides;
+reconciliation requires matching installation, purpose and ticket receipts,
+while their database instance IDs and timestamps may differ. Do not substitute
+`live` authorization for a recovery copy. The ticket passed to `approve.sql`
+below must differ from the upgrade ticket and must identify the final runtime
+instance. Repeating `migrate` cannot renew or replace an authorization.
 
 Physical backups, PITR, replica promotion, data-only loads and older binaries
 can retain or ignore the binding. Keep those deployments fenced independently.
@@ -219,8 +221,9 @@ UATU_DRILL_BINARY=/absolute/path/to/uatu PGUSER=postgres \
 ```
 
 The upgrade drill covers an unapproved schema-026 restore, live and recovery
-receipts, repeated reconciliation, same-ticket rejection and approval on a
-fresh final instance. The drill creates and removes uniquely named databases.
+receipts, divergent-receipt rejection, repeated reconciliation, same-ticket
+rejection and approval on a fresh final instance. The drill creates and removes
+uniquely named databases.
 It dumps a synthetic
 pre-existing deletion tombstone, advances the source with a takedown, hold
 and redaction, restores the old dump and tests stale authority, missing

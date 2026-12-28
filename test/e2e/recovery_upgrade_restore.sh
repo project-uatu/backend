@@ -92,7 +92,7 @@ fi
 grep -Fq 'database upgrade requires explicit live or recovery authorization' "$work/unapproved.log"
 check_unapproved "$candidate"
 candidate_ticket=$(sql "$db" -c 'SELECT gen_random_uuid()')
-authority_ticket=$(sql "$db" -c 'SELECT gen_random_uuid()')
+authority_ticket=$candidate_ticket
 run_migrate "$candidate" "$candidate_ticket"
 run_migrate "$authority" "$authority_ticket"
 check_fenced "$candidate"
@@ -120,6 +120,22 @@ reconcile() {
     sql "$final" -v installation_id="$installation" -v revision="$revision" \
         -v backup_id="$backup" -v sha256="$digest" -f internal/store/recovery/reconcile.sql
 }
+set_upgrade_ticket() {
+    sql "$final" -v ticket="$1" <<'SQL'
+ALTER TABLE public.privacy_upgrade_authorizations DISABLE TRIGGER protect_upgrade_authorizations;
+UPDATE public.privacy_upgrade_authorizations SET ticket_id = :'ticket'::uuid;
+ALTER TABLE public.privacy_upgrade_authorizations ENABLE TRIGGER protect_upgrade_authorizations;
+SQL
+}
+divergent_ticket=$(sql "$db" -c 'SELECT gen_random_uuid()')
+set_upgrade_ticket "$divergent_ticket"
+if reconcile >"$work/reconcile.log" 2>&1; then
+    echo 'divergent upgrade authorization unexpectedly succeeded' >&2
+    exit 1
+fi
+grep -Fq 'upgrade authorization mismatch' "$work/reconcile.log"
+check_fenced "$final"
+set_upgrade_ticket "$candidate_ticket"
 reconcile
 first_verification=$(sql "$final" -c 'SELECT verification_id FROM privacy_recovery_check WHERE NOT repeated')
 reconcile
