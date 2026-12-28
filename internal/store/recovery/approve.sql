@@ -15,7 +15,7 @@ SELECT :'verification_id'::uuid AS verification_id, :'ticket_id'::uuid AS ticket
 DO $$
 BEGIN
     IF to_regnamespace('uatu_authority') IS NOT NULL
-       OR (SELECT max(version) <> 27 OR count(*) <> 27 FROM public.schema_migrations) THEN
+       OR (SELECT max(version) NOT IN (27,28) OR max(version) <> count(*) FROM public.schema_migrations) THEN
         RAISE EXCEPTION 'database is not eligible for approval';
     END IF;
 END $$;

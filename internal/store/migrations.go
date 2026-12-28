@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -69,7 +70,62 @@ func loadMigrations() ([]migration, error) {
 	return migrations, nil
 }
 
-func migrate(ctx context.Context, pool *pgxpool.Pool) (migrationErr error) {
+func validateUpgradeAuthorization(authorization *UpgradeAuthorization) error {
+	if authorization == nil {
+		return nil
+	}
+	if (authorization.Purpose != "live" && authorization.Purpose != "recovery") || authorization.TicketID == uuid.Nil {
+		return fmt.Errorf("%w: purpose must be live or recovery and a ticket is required", ErrInvalidUpgradeAuthorization)
+	}
+	return nil
+}
+
+func databaseExistsForMigration(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var migrations, installation bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL,
+	                              to_regclass('privacy_installation') IS NOT NULL`).Scan(&migrations, &installation); err != nil {
+		return false, fmt.Errorf("inspect database before migration: %w", err)
+	}
+	return migrations || installation, nil
+}
+
+func matchingUpgradeAuthorization(ctx context.Context, tx pgx.Tx, authorization *UpgradeAuthorization) (bool, error) {
+	var tableExists bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('privacy_upgrade_authorizations') IS NOT NULL`).Scan(&tableExists); err != nil {
+		return false, fmt.Errorf("inspect upgrade authorization receipt: %w", err)
+	}
+	if !tableExists {
+		return false, nil
+	}
+	var matches int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM privacy_upgrade_authorizations
+	    WHERE installation_id = (SELECT installation_id FROM privacy_installation)
+	      AND purpose = $1 AND ticket_id = $2`, authorization.Purpose, authorization.TicketID).Scan(&matches); err != nil {
+		return false, fmt.Errorf("read upgrade authorization receipt: %w", err)
+	}
+	return matches == 1, nil
+}
+
+func prepareUpgradeAuthorization(ctx context.Context, tx pgx.Tx, authorization *UpgradeAuthorization) error {
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE uatu_upgrade_authorization (
+	    purpose TEXT NOT NULL,
+	    ticket_id UUID NOT NULL
+	) ON COMMIT DROP`); err != nil {
+		return fmt.Errorf("prepare upgrade authorization: %w", err)
+	}
+	if authorization != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO pg_temp.uatu_upgrade_authorization (purpose, ticket_id)
+		    VALUES ($1, $2)`, authorization.Purpose, authorization.TicketID); err != nil {
+			return fmt.Errorf("record upgrade authorization input: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrate(ctx context.Context, pool *pgxpool.Pool, authorization *UpgradeAuthorization) (migrationErr error) {
+	if err := validateUpgradeAuthorization(authorization); err != nil {
+		return err
+	}
 	migrations, err := loadMigrations()
 	if err != nil {
 		return err
@@ -96,6 +152,10 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) (migrationErr error) {
 
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", migrationLockID); err != nil {
 		return fmt.Errorf("lock database migrations: %w", err)
+	}
+	existingDatabase, err := databaseExistsForMigration(ctx, tx)
+	if err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -132,6 +192,28 @@ func migrate(ctx context.Context, pool *pgxpool.Pool) (migrationErr error) {
 				return fmt.Errorf("database schema version %d is newer than supported version %d", version, migrations[len(migrations)-1].version)
 			}
 		}
+	}
+	_, enrolled := applied[27]
+	if enrolled && authorization != nil {
+		matches, err := matchingUpgradeAuthorization(ctx, tx, authorization)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return fmt.Errorf("%w: enrollment receipt differs", ErrInvalidUpgradeAuthorization)
+		}
+		// A repeated command with the same receipt is an idempotent no-op.
+		authorization = nil
+	}
+	requiresAuthorization := existingDatabase && !enrolled
+	if requiresAuthorization && authorization == nil {
+		return fmt.Errorf("%w: migration 027 is pending", ErrUpgradeAuthorizationRequired)
+	}
+	if !requiresAuthorization && authorization != nil {
+		return fmt.Errorf("%w: migration 027 is not pending for this database", ErrInvalidUpgradeAuthorization)
+	}
+	if err := prepareUpgradeAuthorization(ctx, tx, authorization); err != nil {
+		return err
 	}
 	for _, item := range migrations {
 		if existing, ok := applied[item.version]; ok {

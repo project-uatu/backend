@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for matching schemas 022 through 027, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022 through 028, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -104,13 +104,30 @@ verification is always blocked. Keep all recovery tables and the materialized
 view under operator ownership. Grant the runtime role only `SELECT` on
 `privacy_runtime_status` for this check.
 
-The first application of 027 enrolls the database it runs against. Never
-use migration to authorize an older restore. Schemas 022–026 require the
-external approval process above before upgrading. Physical backups, PITR,
-replica promotion, data-only loads and older binaries can retain or ignore
-the binding. Keep those deployments fenced independently. The check cannot
-drain active requests, attest to a standby's freshness or replace network
-and credential isolation.
+Migration 028 records the operator's upgrade authorization separately from
+recovery approval. Before the first 027 enrollment of an existing database,
+use one of these explicit commands:
+
+```sh
+# Only for a verified trusted live installation:
+uatu migrate --authorization=live --ticket="$LIVE_UPGRADE_TICKET"
+
+# For an isolated recovery copy; this leaves the runtime fenced:
+uatu migrate --authorization=recovery --ticket="$RECOVERY_UPGRADE_TICKET"
+```
+
+Fresh installations and already enrolled databases use plain `uatu migrate`.
+For a pre-027 recovery, apply the `recovery` authorization to both the isolated
+candidate and the independent authority while both remain offline, then dump
+and load them for reconciliation. Do not substitute `live` authorization for a
+recovery copy. The ticket passed to `approve.sql` below must differ from the
+upgrade ticket and must identify the final runtime instance. Repeating
+`migrate` cannot renew or replace an authorization.
+
+Physical backups, PITR, replica promotion, data-only loads and older binaries
+can retain or ignore the binding. Keep those deployments fenced independently.
+The check cannot drain active requests, attest to a standby's freshness or
+replace network and credential isolation.
 
 1. Record the **second committed** `verification_id` with `repeated = t`.
    Both runs must be on the same staging instance with identical recovery
@@ -126,6 +143,9 @@ and credential isolation.
 3. Independently reconfirm the original backup's eligibility, the authority
    head and the approved final instance. Supply the ticket UUID and verification
    ID from the operator's record. Use the original candidate digest here.
+
+Use a distinct `$TICKET_ID` for the ADR 0019 approval; it must not be
+`$RECOVERY_UPGRADE_TICKET`.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 \
@@ -145,7 +165,7 @@ psql -X -v ON_ERROR_STOP=1 \
 ## Identity moves
 
 Keep `identity_moves.sql` beside `reconcile.sql`. Run only the latter. With
-matching schema 026 or 027, recovery can apply a direct merge or split followed by
+matching schema 026, 027 or 028, recovery can apply a direct merge or split followed by
 takedown of its target. The move receipt must identify every changed claim.
 The authoritative superseded claim must match the backup, and the target's
 initial ledger must reference both owners' claims and the affected events.
@@ -182,7 +202,7 @@ reads, worker claims, export revocation, request replay and normalization.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 027. From the repository root:
+Build the Uatu version containing migration 028. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -190,7 +210,18 @@ UATU_DRILL_BINARY=/absolute/path/to/uatu PGUSER=postgres \
   bash test/e2e/privacy_restore.sh
 ```
 
-The drill creates and removes a uniquely named database. It dumps a synthetic
+Run the ADR 0020 upgrade and recovery drill with the same environment:
+
+```sh
+UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
+UATU_DRILL_BINARY=/absolute/path/to/uatu PGUSER=postgres \
+  bash test/e2e/recovery_upgrade_restore.sh
+```
+
+The upgrade drill covers an unapproved schema-026 restore, live and recovery
+receipts, repeated reconciliation, same-ticket rejection and approval on a
+fresh final instance. The drill creates and removes uniquely named databases.
+It dumps a synthetic
 pre-existing deletion tombstone, advances the source with a takedown, hold
 and redaction, restores the old dump and tests stale authority, missing
 history, wrong digest, foreign installation, expiration, identity drift,
@@ -201,8 +232,8 @@ drill checks retained raw evidence, suppression, lease cancellation, artifact
 removal and startup rejection in both modes. The identity move drill also
 verifies approval on a fresh final
 database and rejection of a subsequent copy. These drills do not test a real
-deletion worker, failover freshness, shared-record erasure, or deployment
-fencing. Those release checks remain outstanding.
+deletion worker, failover freshness, or unsupported shared-record erasure.
+Physical copies and older binaries still require external fencing.
 
 ## Derived cleanup drill
 

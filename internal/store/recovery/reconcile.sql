@@ -33,7 +33,7 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25, 26, 27)
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25, 26, 27, 28)
        OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
@@ -242,7 +242,7 @@ SELECT installation_id, revision, backup_id, sha256, (SELECT count(*) FROM suppr
        clock_timestamp() AS verified_at, NULL::uuid AS verification_id, false AS repeated FROM recovery_input;
 DO $$
 BEGIN
-    IF (SELECT max(version) FROM public.schema_migrations) = 27 THEN
+    IF (SELECT max(version) FROM public.schema_migrations) >= 27 THEN
         IF EXISTS (SELECT 1 FROM uatu_authority.privacy_recovery_check)
            OR EXISTS (SELECT * FROM public.privacy_recovery_approvals
                       EXCEPT SELECT * FROM uatu_authority.privacy_recovery_approvals) THEN
