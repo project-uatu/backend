@@ -46,6 +46,14 @@ for attempt in 1 2; do
               AND r.actor_keys = '[]' AND r.payload = '{}' AND (SELECT count(*) FROM raw_events) = 1") == t ]]
         continue
     fi
+    if [[ $stage == mixed ]]; then
+        [[ $(sql -c "SELECT count(*) = 3 AND bool_and(o = a AND o.key_fingerprint IS NULL)
+            AND EXISTS (SELECT 1 FROM privacy_states WHERE legal_hold_until > now())
+            AND EXISTS (SELECT 1 FROM identity_operations WHERE kind = 'redact' AND created_at IS NULL)
+            FROM identity_operations o JOIN uatu_authority.identity_operations a USING (id)
+            WHERE o.kind IN ('split','claim') OR o.idempotency_key = 'hold'") == t ]]
+        continue
+    fi
     if [[ $stage == audit ]]; then
         [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_audit_batches WHERE stage = 'expire')
             AND NOT EXISTS (SELECT 1 FROM privacy_held_names)
@@ -78,7 +86,7 @@ pg_dump -Fc --no-privileges --schema=public -f "$work/verified.dump" "$staging"
 if [[ $stage == shared ]]; then
     fault="UPDATE normalized_events SET title = 'resurrected'"
     expected='shared commit differs or contains restricted evidence'
-elif [[ $stage == audit ]]; then
+elif [[ $stage == audit || $stage == mixed ]]; then
     fault="UPDATE identity_operations SET key_fingerprint = NULL, idempotency_key = 'restored',
         actor = 'fixture', request_id = 'fixture', evidence = '{\"reason\":\"restored\"}', created_at = now()
         WHERE kind = 'redact'"

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 func checkAudit(t *testing.T, f identityNormalizationFixture, key string, version int64, limit int, want string, replay bool) {
@@ -130,19 +128,70 @@ func TestAuditRetentionDeadlines(t *testing.T) {
 }
 
 func TestAuditRetentionShared(t *testing.T) {
+	for _, direction := range []string{"source", "target"} {
+		t.Run(direction, func(t *testing.T) { drillSharedAudit(t, direction) })
+	}
+}
+
+func drillSharedAudit(t *testing.T, direction string) {
+	t.Helper()
+	ctx := t.Context()
 	f := newIdentityNormalizationFixture(t)
 	other := newAssignedPerson(t, f.s, f.forge, "Other", "other")
-	if _, err := f.s.db.Exec(t.Context(), `
+	source, target := f.person.ID, other.person.ID
+	if direction == "target" {
+		source, target = target, source
+	}
+	if _, err := f.s.db.Exec(ctx, `
 		INSERT INTO identity_operations (id,kind,person_id,target_person_id,idempotency_key,request_hash,actor,normalizer_version)
-		VALUES ($1,'split',$2,$3,'other',repeat('a',64),'operator',1001)`, uuid.New(), other.person.ID, f.person.ID); err != nil {
+		VALUES (gen_random_uuid(),'split',$1,$2,'other',repeat('a',64),'operator',1001),
+		       (gen_random_uuid(),'claim',$3,NULL,'earlier',repeat('b',64),'operator',1002)`, source, target, f.person.ID); err != nil {
+		t.Fatal(err)
+	}
+	hold := time.Now().Add(time.Hour)
+	if _, _, err := f.s.ExecutePrivacyTakedown(ctx, PrivacyTakedownInput{
+		Operation: IdentityOperationInput{IdempotencyKey: "hold"}, PersonID: other.person.ID,
+		LegalHoldUntil: &hold, Reason: "held case",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	seedCleanupDrill(t, f, false, 366)
-	finishDerived(t, f, 1)
-	checkAudit(t, f, "shared", 1, 100, "review_required", false)
-	if countRows(t, f.s, `SELECT count(*) FROM identity_operations WHERE key_fingerprint IS NOT NULL`) != 0 {
-		t.Fatal("modified shared audit history")
+	op := IdentityOperationInput{PersonID: f.person.ID, IdempotencyKey: "private"}
+	receipt, _, err := f.s.RedactPrivacyCopies(ctx, op, "private evidence")
+	if err != nil {
+		t.Fatal(err)
 	}
+	snapshot := func() string {
+		t.Helper()
+		var records string
+		if err := f.s.db.QueryRow(ctx, `SELECT jsonb_agg(o ORDER BY id)::text FROM identity_operations o
+			WHERE person_id = $1 OR kind IN ('split','claim')`, other.person.ID).Scan(&records); err != nil {
+			t.Fatal(err)
+		}
+		return records
+	}
+	before := snapshot()
+	finishDerived(t, f, 1)
+	checkAudit(t, f, "page", 1, 1, "more", false)
+	checkAudit(t, f, "shared", 1, 100, "review_required", false)
+	checkAudit(t, f, "shared", 1, 100, "review_required", true)
+	if snapshot() != before || countRows(t, f.s, `SELECT count(*) FROM identity_operations
+	    WHERE id = $1 AND evidence IS NULL AND created_at IS NOT NULL`, receipt.OperationID) != 1 {
+		t.Fatal("minimization crossed the shared boundary or left independent evidence")
+	}
+	checkRaw(t, f, "original", 1, "more", false)
+	checkRaw(t, f, "identity", 1, "more", false)
+	checkRaw(t, f, "raw-done", 1, "raw_complete", false)
+	checkAudit(t, f, "expire", 1, 100, "review_required", false)
+	checkAudit(t, f, "expire", 1, 100, "review_required", true)
+	if snapshot() != before || countRows(t, f.s, `SELECT count(*) FROM identity_operations
+	    WHERE person_id = $1 AND kind NOT IN ('claim','split') AND created_at IS NOT NULL`, f.person.ID) != 0 {
+		t.Fatal("expiration changed protected records or skipped independent operations")
+	}
+	if got, replay, err := f.s.RedactPrivacyCopies(ctx, op, "private evidence"); err != nil || !replay || got != receipt {
+		t.Fatalf("redaction replay: %+v, %t, %v", got, replay, err)
+	}
+	restoreCleanup(t, f, "mixed")
 }
 
 func TestAuditRetentionCustomPolicy(t *testing.T) {
