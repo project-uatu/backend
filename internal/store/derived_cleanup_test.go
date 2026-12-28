@@ -19,7 +19,14 @@ import (
 // The only caller of the destructive transaction is compiled into tests.
 func runDerivedDrill(t *testing.T, f identityNormalizationFixture, key string, version int64, limit int) (string, bool, error) {
 	t.Helper()
-	request, err := json.Marshal(DeletionCheckRequest{ExpectedVersion: version, Reason: "disposable drill"})
+	return runCleanupDrill(t, f, key, version, limit, "derived", cleanupDerivedTx)
+}
+
+type cleanupStage func(context.Context, pgx.Tx, *IdentityOperation, int64, int) (string, error)
+
+func runCleanupDrill(t *testing.T, f identityNormalizationFixture, key string, version int64, limit int, stage string, cleanup cleanupStage) (string, bool, error) {
+	t.Helper()
+	request, err := json.Marshal(DeletionCheckRequest{ExpectedVersion: version, Reason: "disposable " + stage + " drill"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +34,7 @@ func runDerivedDrill(t *testing.T, f identityNormalizationFixture, key string, v
 		Kind: IdentityOperationDelete, PersonID: f.person.ID, IdempotencyKey: key, Actor: "drill",
 		Request: request, Evidence: request,
 	}, func(ctx context.Context, tx pgx.Tx, op *IdentityOperation) (json.RawMessage, error) {
-		outcome, err := cleanupDerivedTx(ctx, tx, op, version, limit)
+		outcome, err := cleanup(ctx, tx, op, version, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -47,11 +54,16 @@ func runDerivedDrill(t *testing.T, f identityNormalizationFixture, key string, v
 
 func seedDerivedDrill(t *testing.T, f identityNormalizationFixture, held bool) {
 	t.Helper()
+	seedCleanupDrill(t, f, held, 31)
+}
+
+func seedCleanupDrill(t *testing.T, f identityNormalizationFixture, held bool, days int) {
+	t.Helper()
 	_, err := f.s.db.Exec(t.Context(), `
 		INSERT INTO identity_operations (id, kind, person_id, idempotency_key, request_hash, actor, normalizer_version)
 		VALUES (gen_random_uuid(), 'takedown', $1, 'remove', repeat('a',64), 'drill', 1000);
 		INSERT INTO privacy_states (person_id, takedown_at, retention_policy, deletion_state, legal_hold_until)
-		VALUES ($1, now() - interval '31 days', '{"derived_days":30,"raw_days":90,"audit_days":365,"backup_days":35}',
+		VALUES ($1, now() - $4 * interval '24 hours', '{"derived_days":30,"raw_days":90,"audit_days":365,"backup_days":35}',
 		        'takedown_pending', CASE WHEN $3 THEN now() + interval '1 day' END);
 		UPDATE normalized_events SET is_current = false;
 		INSERT INTO sync_runs (id,person_id,forge_instance_id,source_key,status)
@@ -68,7 +80,7 @@ func seedDerivedDrill(t *testing.T, f identityNormalizationFixture, held bool) {
 		INSERT INTO checkpoints (person_id,forge_instance_id,source_key) VALUES ($1,$2,'github_history');
 		INSERT INTO contribution_counts (id,person_id,forge_instance_id,activity_date,metric,value)
 		    VALUES (gen_random_uuid(),$1,$2,current_date,'issues',1)`,
-		pgx.QueryExecModeSimpleProtocol, f.person.ID, f.forge.ID, held)
+		pgx.QueryExecModeSimpleProtocol, f.person.ID, f.forge.ID, held, days)
 	if err != nil {
 		t.Fatal(err)
 	}

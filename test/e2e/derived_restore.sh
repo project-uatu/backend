@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Called only by TestDerivedCleanupDrill while its isolated schema exists.
+# Called by the derived and raw drills while their isolated schemas exist.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${UATU_DRILL_SOCKET:?use a disposable PostgreSQL cluster}"
 schema=$1
+stage=${2:-derived}
 [[ $schema =~ ^uatu_test_[0-9a-f]{32}$ && $UATU_DRILL_SOCKET == /* ]]
 unset PGSERVICE PGHOSTADDR
 export PGHOST="$UATU_DRILL_SOCKET" PGUSER="${PGUSER:-postgres}" PGDATABASE=postgres
@@ -36,12 +37,34 @@ reconcile() {
 }
 for attempt in 1 2; do
     reconcile
+    if [[ $stage == raw ]]; then
+        [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_raw_batches WHERE complete)
+            AND NOT EXISTS (SELECT 1 FROM raw_events)
+            AND NOT EXISTS (SELECT 1 FROM identity_claims)
+            AND NOT EXISTS (SELECT 1 FROM raw_event_actor_keys)
+            AND NOT EXISTS (SELECT 1 FROM normalized_events)") == t ]]
+        continue
+    fi
     [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_derived_batches WHERE complete)
         AND EXISTS (SELECT 1 FROM privacy_derived_events WHERE exclusive_owner)
         AND EXISTS (SELECT 1 FROM raw_events)
         AND NOT EXISTS (SELECT 1 FROM normalized_events)
         AND NOT EXISTS (SELECT 1 FROM jobs)") == t ]]
 done
+if [[ $stage == raw ]]; then
+    # Simulate corruption under a different UUID with the same source ID.
+    sql -c "ALTER TABLE raw_events DISABLE TRIGGER suppress_raw_event;
+        INSERT INTO raw_events (id,forge_instance_id,external_id,kind,payload,payload_schema_version)
+        SELECT gen_random_uuid(),id,'identity-generation-event','change','{}',1 FROM forge_instances;
+        ALTER TABLE raw_events ENABLE TRIGGER suppress_raw_event"
+    if reconcile >"$work/log" 2>&1; then
+        echo 'unexpectedly accepted resurrected original' >&2
+        exit 1
+    fi
+    grep -Fq 'raw erasure differs or erased records remain' "$work/log"
+    echo 'Pre-backup raw erasure drill passed'
+    exit 0
+fi
 # A candidate with a matching revision but resurrected collection state
 # must be rejected even if the original operation receipts are intact.
 sql -c "INSERT INTO jobs (id,person_id,forge_instance_id,source_key,status)
