@@ -5,7 +5,9 @@ info:
   description: >
     Private, operator-authenticated API for tracked people and their public
     contribution history. Keep the bearer key on a trusted server; do not
-    expose it to browser clients.
+    expose it to browser clients. Authenticated requests have a ten-second
+    deadline. Database timeouts return 503 (unavailable). Individual queries
+    may have shorter deadlines.
 servers:
   - url: https://uatu.example
 security:

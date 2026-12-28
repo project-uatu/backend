@@ -292,6 +292,37 @@ func TestHandler_activity(t *testing.T) {
 	}
 }
 
+type deadlineStore struct {
+	testStore
+	deadline time.Time
+}
+
+func (s *deadlineStore) ListAPIPersons(ctx context.Context, _ string, _ uuid.UUID, _ int) ([]store.APIPerson, bool, error) {
+	s.deadline, _ = ctx.Deadline()
+	return nil, false, ctx.Err()
+}
+
+func TestHandler_databaseDeadline(t *testing.T) {
+	s := &deadlineStore{}
+	handler := NewHandler(s, testLogger(), testOptions())
+	call := func(ctx context.Context) int {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/persons", nil)
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res.Code
+	}
+	start := time.Now()
+	if status := call(t.Context()); status != http.StatusOK || s.deadline.Before(start) || s.deadline.After(time.Now().Add(apiTimeout)) {
+		t.Fatalf("GET persons = %d with deadline %v, want 200 with bounded deadline", status, s.deadline)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), start)
+	defer cancel()
+	if status := call(ctx); status != http.StatusServiceUnavailable || !s.deadline.Equal(start) {
+		t.Errorf("GET persons = %d with deadline %v, want 503 with caller deadline %v", status, s.deadline, start)
+	}
+}
+
 func TestHandler_createPerson(t *testing.T) {
 	s := &testStore{}
 	req := httptest.NewRequest(http.MethodPost, "/v1/persons", strings.NewReader(

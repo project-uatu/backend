@@ -39,6 +39,8 @@ func (s *Store) ClaimIdentityNormalizationJob(ctx context.Context, owner string,
 }
 
 func (s *Store) claimNormalizationJobs(ctx context.Context, owner string, version int, lease time.Duration, identityOnly bool) (NormalizationClaim, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if owner == "" || lease <= 0 || !identityOnly && version < 1 || identityOnly && version != 0 {
 		return NormalizationClaim{}, false, errors.New("normalization claim requires owner, valid version and positive lease")
 	}
@@ -125,6 +127,8 @@ func (s *Store) claimNormalizationJobOnce(ctx context.Context, owner string, ver
 
 // RenewNormalizationLease extends a live normalization claim.
 func (s *Store) RenewNormalizationLease(ctx context.Context, claim NormalizationClaim, lease time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if lease <= 0 {
 		return errors.New("normalization lease duration must be positive")
 	}
@@ -145,6 +149,8 @@ func (s *Store) RenewNormalizationLease(ctx context.Context, claim Normalization
 
 // CompleteNormalization atomically saves normalized actions and identity links.
 func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationClaim, actions []event.Action) (completeErr error) {
+	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	defer cancel()
 	seenActions := make(map[string]struct{}, len(actions))
 	for _, action := range actions {
 		if err := action.Validate(); err != nil {
@@ -366,6 +372,8 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 // RetryNormalizationJob releases failed work with a due retry or marks it failed.
 // Legacy actor quarantine is permanent until explicit remediation.
 func (s *Store) RetryNormalizationJob(ctx context.Context, claim NormalizationClaim, cause error, retryAt time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if cause == nil {
 		return errors.New("normalization retry requires a cause")
 	}
@@ -397,6 +405,8 @@ func (s *Store) RetryNormalizationJob(ctx context.Context, claim NormalizationCl
 // FailNormalizationJob permanently fails work that cannot be handled by the
 // configured normalizer registry or requires explicit remediation.
 func (s *Store) FailNormalizationJob(ctx context.Context, claim NormalizationClaim, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if reason == "" {
 		return errors.New("normalization failure reason is required")
 	}
@@ -432,6 +442,8 @@ func failNormalizationJobTx(ctx context.Context, tx pgx.Tx, rawEventID uuid.UUID
 // QueueRenormalization adds a bounded batch of raw events for a new normalizer version.
 // Quarantined events are skipped until an operator explicitly remediates them.
 func (s *Store) QueueRenormalization(ctx context.Context, version int, after uuid.UUID, limit int) (last uuid.UUID, done bool, queueErr error) {
+	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	defer cancel()
 	if version < 1 || limit < 1 || limit > 1000 {
 		return uuid.Nil, false, errors.New("renormalization requires a positive version and a batch limit from 1 to 1000")
 	}
