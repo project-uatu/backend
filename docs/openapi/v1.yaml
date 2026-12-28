@@ -13,6 +13,64 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /v1/persons/{id}/retention:
+    parameters:
+      - $ref: "#/components/parameters/personID"
+    get:
+      operationId: getPrivacyRetention
+      summary: Inspect the current schedule after takedown
+      responses:
+        "200":
+          $ref: "#/components/responses/RetentionSchedule"
+        "404":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: changePrivacyRetention
+      summary: Replace a retention policy, place a hold or release a hold
+      description: |
+        Takedown establishes version 1. Each change increments the version.
+        Replays return the original result before checking the current version.
+        A stale version, completed stage, missing hold on release or conflicting
+        key returns 409. Replacement preserves the hold and recalculates UTC
+        deadlines from takedown. Holds suspend deletion only.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, expected_version]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Nonblank case reference of at most 500 bytes }
+                expected_version: { type: integer, format: int64, minimum: 1 }
+                policy: { $ref: "#/components/schemas/ReplacementPolicy" }
+                hold_until: { type: string, format: date-time, description: Future instant }
+                release_hold: { type: boolean, const: true }
+              oneOf:
+                - required: [policy]
+                - required: [hold_until]
+                - required: [release_hold]
+      responses:
+        "201":
+          $ref: "#/components/responses/RetentionSchedule"
+        "200":
+          $ref: "#/components/responses/RetentionSchedule"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons:
     get:
       operationId: listPersons
@@ -745,6 +803,27 @@ components:
         maximum: 500
         default: 100
   responses:
+    RetentionSchedule:
+      description: Current schedule or recorded result of a policy or hold change
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, version, policy, takedown_at, derived_due, raw_due, audit_due]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  version: { type: integer, minimum: 1 }
+                  policy: { $ref: "#/components/schemas/PrivacyRetentionPolicy" }
+                  takedown_at: { type: string, format: date-time }
+                  hold_until: { type: string, format: date-time }
+                  derived_due: { type: string, format: date-time }
+                  raw_due: { type: string, format: date-time }
+                  audit_due: { type: string, format: date-time }
     Error:
       description: >
         Error envelope. Depending on the route, status codes include 400, 401,
@@ -754,6 +833,16 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    ReplacementPolicy:
+      type: object
+      additionalProperties: false
+      required: [derived_days, raw_days, audit_days, backup_days]
+      description: Whole UTC days. Derived must precede or equal raw, and raw must precede or equal audit.
+      properties:
+        derived_days: { type: integer, minimum: 1, maximum: 36500 }
+        raw_days: { type: integer, minimum: 1, maximum: 36500 }
+        audit_days: { type: integer, minimum: 1, maximum: 36500 }
+        backup_days: { type: integer, minimum: 1, maximum: 36500 }
     PrivacyRetentionPolicy:
       type: object
       additionalProperties: false

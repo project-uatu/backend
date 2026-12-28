@@ -171,6 +171,28 @@ cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/adr/0019-privacy-recovery.md).
 This migration enables no automatic deletion.
 
+After takedown, `GET /v1/persons/{id}/retention` returns the current version,
+policy, UTC deadlines and any recorded `hold_until`. A hold applies until that
+instant or explicit release. `POST` to the same path with a fresh
+`Idempotency-Key`, a non-personal case reference in `reason` (stored in the
+audit record), `expected_version` and exactly one change. Examples:
+
+```json
+{"expected_version":1,"reason":"case-42","hold_until":"2030-01-01T00:00:00Z"}
+```
+```json
+{"expected_version":2,"reason":"case-42","policy":{"derived_days":30,"raw_days":120,"audit_days":365,"backup_days":35}}
+```
+```json
+{"expected_version":3,"reason":"case-42","release_hold":true}
+```
+
+Each change returns `201` and increments the version. A retry with the same key
+and body returns the original schedule (`200`). On `409`, read the current
+schedule before retrying. Policy replacement preserves holds. Changing a hold
+never resumes collection or restores a profile. Later ledger versions use the
+same person's version 1 claim and event references.
+
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
 fails, remaining connections are closed, active handlers are awaited, and the
