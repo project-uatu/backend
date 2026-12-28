@@ -25,10 +25,10 @@ const (
 )
 
 // CoverageScope describes the repository and page limits applied to a scan.
-func CoverageScope(provider string, maxRepositories, maxPages int) string {
+func CoverageScope(provider string, maxRepositories, maxPages, pageSize int) string {
 	scope := fmt.Sprintf(
 		"authored non-merge commits on the default branch of up to %d known public non-fork repositories, at most %d pages of %d commits each",
-		maxRepositories, maxPages, PageSize,
+		maxRepositories, maxPages, pageSize,
 	)
 	if provider == "github" {
 		scope += "; author-filtered results do not discover co-author-only matches outside the returned commits"
@@ -38,6 +38,7 @@ func CoverageScope(provider string, maxRepositories, maxPages int) string {
 
 // Cursor stores resumable position without repository paths or email filters.
 type Cursor struct {
+	PageSize      int    `json:"page_size,omitempty"`
 	Repository    int    `json:"repository"`
 	Page          int    `json:"page"`
 	Pages         int    `json:"pages"`

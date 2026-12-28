@@ -33,6 +33,9 @@ func fakeGitLab(t *testing.T, seen *[]string) *httptest.Server {
 			t.Error("request without User-Agent")
 		}
 		w.Header().Set("RateLimit-Remaining", "400")
+		if r.URL.Query().Has("page") && r.URL.Query().Get("per_page") != "7" {
+			t.Errorf("%s per_page = %q, want 7", r.URL.Path, r.URL.Query().Get("per_page"))
+		}
 		switch {
 		case r.URL.Path == "/users":
 			if r.URL.Query().Get("username") != "jane.doe" {
@@ -121,7 +124,7 @@ func TestConnector_collectsOnlyPublicActivity(t *testing.T) {
 	c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
 	request := event.PageRequest{
 		PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: Source, ScanMode: "backfill",
-		OnboardingLogin: "jane.doe", PageSize: 50,
+		OnboardingLogin: "jane.doe", PageSize: 7,
 		Window: event.Window{From: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2024, 12, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	events, resolved, report := drain(t, c, request)

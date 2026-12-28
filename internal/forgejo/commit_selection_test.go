@@ -23,7 +23,7 @@ func TestCommitConnector_reportsCappedTraversedRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := event.PageRequest{
-		ForgeInstanceID: uuid.New(), Source: CommitSource,
+		ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 100,
 		KnownRepositories: []string{"org/c", "org/a", "org/b"},
 		Window: event.Window{
 			From: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),

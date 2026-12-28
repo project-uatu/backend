@@ -27,8 +27,8 @@ func TestCommitConnector_pagesAndAttributesLinkedAuthor(t *testing.T) {
 			if r.URL.Query().Get("author") != "jane" {
 				t.Errorf("author filter = %q, want jane", r.URL.Query().Get("author"))
 			}
-			if r.URL.Query().Get("per_page") != "100" {
-				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			if r.URL.Query().Get("per_page") != "7" {
+				t.Errorf("per_page = %q, want 7", r.URL.Query().Get("per_page"))
 			}
 			w.Header().Set("Link", `</repos/org/app/commits?page=2>; rel="next"`)
 			_, _ = w.Write([]byte(`[{
@@ -48,7 +48,7 @@ func TestCommitConnector_pagesAndAttributesLinkedAuthor(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := event.PageRequest{
-		ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 100,
+		ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 7,
 		CurrentLogin: "jane", KnownRepositories: []string{"org/app"},
 		IdentityKeys: []event.ActorKey{{
 			IdentityKey:     identity.Key{Kind: identity.KindAccountID, Value: "42"},

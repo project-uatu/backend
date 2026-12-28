@@ -24,7 +24,7 @@ func TestCommitConnector_reportsCappedTraversedRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := event.PageRequest{
-		ForgeInstanceID: uuid.New(), Source: CommitSource,
+		ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 100,
 		KnownRepositories: []string{"team/c", "team/a", "team/b"},
 		IdentityKeys: []event.ActorKey{{
 			IdentityKey: identity.Key{Kind: identity.KindEmail, Value: "writer@example.com"},

@@ -24,7 +24,7 @@ func TestCommitConnector_pagesAndMatchesLinkedAccount(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":11,"full_name":"org/app","private":false}`))
 		case "/repos/org/app/commits":
 			commitRequests++
-			if r.URL.Query().Get("limit") != "100" || r.URL.Query().Get("since") == "" ||
+			if r.URL.Query().Get("limit") != "7" || r.URL.Query().Get("since") == "" ||
 				r.URL.Query().Get("until") == "" {
 				t.Errorf("commit query = %v; want bounded request", r.URL.Query())
 			}
@@ -51,7 +51,7 @@ func TestCommitConnector_pagesAndMatchesLinkedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := event.PageRequest{
-		ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 100,
+		ForgeInstanceID: forgeID, Source: CommitSource, PageSize: 7,
 		KnownRepositories: []string{"org/app"},
 		IdentityKeys: []event.ActorKey{{
 			IdentityKey:     identity.Key{Kind: identity.KindAccountID, Value: "42"},

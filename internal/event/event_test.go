@@ -11,6 +11,29 @@ import (
 	"github.com/project-uatu/backend/internal/identity"
 )
 
+func TestPageRequest_BoundedPageSize(t *testing.T) {
+	for _, tt := range []struct {
+		name                   string
+		cursor                 string
+		requested, saved, want int
+	}{
+		{"small", "", 3, 0, 3},
+		{"capped", "", 500, 0, 100},
+		{"legacy", "resume", 500, 0, 100},
+		{"stable offsets", "resume", 100, 3, 3},
+		{"smaller budget", "resume", 2, 3, 0},
+		{"invalid cursor", "resume", 100, -1, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := PageRequest{Cursor: tt.cursor, PageSize: tt.requested}
+			got, err := r.BoundedPageSize(tt.saved, 100)
+			if got != tt.want || (err != nil) != (tt.want == 0) {
+				t.Errorf("BoundedPageSize = %d, %v; want %d (zero on error)", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPageRequest_Validate(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

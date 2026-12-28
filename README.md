@@ -88,6 +88,12 @@ local-only database; use verified TLS for shared or production databases.
 `collect --loop` continuously polls for work. `UATU_USERS` can provide usernames
 for a one-shot `collect`.
 
+REST history pages use the requested size up to 100 for GitHub and 50 for
+GitLab and Codeberg. Commit pages are capped at 100. Resuming keeps the saved
+size so page offsets stay stable. A smaller budget than the saved size is
+rejected; older cursors use the original connector maximum. GitHub GraphQL
+aggregate queries retain their separate 100-item limits.
+
 Known public repositories are retained across scans and their visibility is
 rechecked before reuse. Review backfills search PRs created before the person's
 account as well, since those PRs can receive later reviews.

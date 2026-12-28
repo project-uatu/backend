@@ -62,6 +62,7 @@ func TestHistoryConnector_resolvesLoginBeforeBackfill(t *testing.T) {
 		ForgeInstanceID: forgeID,
 		Source:          historySource,
 		ScanMode:        "backfill",
+		PageSize:        100,
 		IdentityKeys: []event.ActorKey{{
 			IdentityKey:     identity.Key{Kind: identity.KindLogin, Value: "octocat"},
 			ForgeInstanceID: &forgeID,
@@ -101,6 +102,7 @@ func TestHistoryConnector_UsesOnboardingLoginBeforeAssignedAliases(t *testing.T)
 		ForgeInstanceID: forgeID,
 		Source:          historySource,
 		ScanMode:        "backfill",
+		PageSize:        100,
 		OnboardingLogin: "octocat",
 		IdentityKeys: []event.ActorKey{
 			{IdentityKey: identity.Key{Kind: identity.KindLogin, Value: "octocat"}, ForgeInstanceID: &forgeID},
@@ -133,6 +135,7 @@ func TestHistoryConnector_UsesStoredLoginWithoutAssignedAlias(t *testing.T) {
 		ForgeInstanceID: forgeID,
 		Source:          historySource,
 		ScanMode:        "backfill",
+		PageSize:        100,
 		CurrentLogin:    "octocat",
 		AccountNodeID:   "MDQ6VXNlcjQy",
 		IdentityKeys: []event.ActorKey{{
@@ -240,12 +243,12 @@ func TestHistoryConnector_SearchFollowsLinkNextOnEmptyPage(t *testing.T) {
 		if r.URL.Path != "/search/issues" {
 			t.Errorf("request path = %q, want /search/issues", r.URL.Path)
 		}
-		if r.URL.Query().Get("per_page") != "100" {
-			t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+		if r.URL.Query().Get("per_page") != "7" {
+			t.Errorf("per_page = %q, want 7", r.URL.Query().Get("per_page"))
 		}
 		switch r.URL.Query().Get("page") {
 		case "1":
-			w.Header().Set("Link", `<`+server.URL+`/search/issues?page=2&per_page=100>; rel="next"`)
+			w.Header().Set("Link", `<`+server.URL+`/search/issues?page=2&per_page=7>; rel="next"`)
 			_, _ = w.Write([]byte(`{"total_count":1,"incomplete_results":false,"items":[]}`))
 		case "2":
 			_, _ = w.Write([]byte(`{
@@ -264,9 +267,11 @@ func TestHistoryConnector_SearchFollowsLinkNextOnEmptyPage(t *testing.T) {
 	connector := NewHistoryConnector(NewClient("", server.Client()))
 	connector.client.baseURL = server.URL
 	request := historyRequest(t, `{
+		"page_size":7,
 		"login":"octocat","account_id":"42","stage":"discover","repos":["owner/repo"],
 		"tasks":[{"kind":"authored_issue","start":"2020-01-01","end":"2020-01-01","page":1}]
 	}`)
+	request.PageSize = 7
 	first, firstReport, err := connector.FetchPage(t.Context(), request)
 	if err != nil {
 		t.Fatalf("FetchPage(first page): %v", err)

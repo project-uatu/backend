@@ -23,9 +23,9 @@ func TestCommitConnector_pagesAndMatchesAssignedEmail(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":9,"path_with_namespace":"team/app","visibility":"public"}`))
 		case "/projects/team%2Fapp/repository/commits":
 			commitRequests++
-			if r.URL.Query().Get("per_page") != "100" ||
+			if r.URL.Query().Get("per_page") != "7" ||
 				r.URL.Query().Get("since") == "" || r.URL.Query().Get("until") == "" {
-				t.Errorf("commit query = %v; expected bounded 100-item request", r.URL.Query())
+				t.Errorf("commit query = %v; expected bounded 7-item request", r.URL.Query())
 			}
 			switch r.URL.Query().Get("page") {
 			case "1":
@@ -52,7 +52,7 @@ func TestCommitConnector_pagesAndMatchesAssignedEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := event.PageRequest{
-		ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 100,
+		ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 7,
 		KnownRepositories: []string{"team/app"},
 		IdentityKeys: []event.ActorKey{{
 			IdentityKey: identity.Key{Kind: identity.KindEmail, Value: "writer@example.com"},
