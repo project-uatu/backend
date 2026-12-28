@@ -152,7 +152,10 @@ collection plan and generation-aware re-normalization. It also requires an
 `POST /v1/persons/{id}/takedown` stops collection and hides current derived
 associations while preserving raw evidence under the configured retention policy
 and any legal hold. It requires an `Idempotency-Key` and a reason; retention
-policy and legal-hold fields are optional. Unsupported methods return `405` with
+policy and legal-hold fields are optional. Taken-down people no longer appear
+in the roster. Ordinary person reads, identifier updates and sync requests
+return `404`. Replaying the original takedown returns the recorded result,
+including after a legal hold expires. Unsupported methods return `405` with
 an `Allow` header.
 
 On interruption or termination, `serve` allows up to 10 seconds for in-flight

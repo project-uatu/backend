@@ -250,6 +250,9 @@ func trackGitHubAccountTx(ctx context.Context, tx pgx.Tx, expectedPersonID, forg
 	} else if expectedPersonID != uuid.Nil && personID != expectedPersonID {
 		return GitHubAccount{}, fmt.Errorf("%w: account is already assigned to another person", ErrIdentityConflict)
 	}
+	if err := lockAvailablePerson(ctx, tx, personID); err != nil {
+		return GitHubAccount{}, err
+	}
 	var nodeID *string
 	if account.NodeID != "" {
 		nodeID = &account.NodeID
@@ -413,6 +416,9 @@ func (s *Store) ClaimIdentity(ctx context.Context, input IdentityClaimInput) (cl
 	}
 	defer rollbackTx(ctx, tx, "identity claim", &claimErr)
 	if err := lockEventIdentityChanges(ctx, tx); err != nil {
+		return IdentityClaim{}, err
+	}
+	if err := checkPersonAvailable(ctx, tx, input.PersonID); err != nil {
 		return IdentityClaim{}, err
 	}
 	claim, err = claimIdentityTx(ctx, tx, input)

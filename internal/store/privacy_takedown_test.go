@@ -9,7 +9,57 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/project-uatu/backend/internal/event"
+	"github.com/project-uatu/backend/internal/identity"
 )
+
+func TestStore_takedownBlocksNewWork(t *testing.T) {
+	f := newIdentityNormalizationFixture(t)
+	ctx := t.Context()
+	input := PrivacyTakedownInput{
+		Operation: IdentityOperationInput{IdempotencyKey: "remove"},
+		PersonID:  f.person.ID, Reason: "removal requested",
+	}
+	expired := time.Now().UTC().Add(-time.Hour)
+	input.LegalHoldUntil = &expired
+	if _, _, err := f.s.ExecutePrivacyTakedown(ctx, input); !errors.Is(err, ErrExpiredHold) {
+		t.Fatalf("expired hold = %v, want ErrExpiredHold", err)
+	}
+	input.LegalHoldUntil = nil
+	if _, _, err := f.s.ExecutePrivacyTakedown(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.APIPersonByID(ctx, f.person.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("profile after takedown = %v, want ErrNotFound", err)
+	}
+	for _, search := range []string{"", "octocat"} {
+		people, more, err := f.s.ListAPIPersons(ctx, search, uuid.Nil, 1)
+		if err != nil || len(people) != 0 || more {
+			t.Errorf("roster %q = %v, %t, %v; want empty", search, people, more, err)
+		}
+	}
+	err := f.s.UpdatePersonIdentifiers(ctx, f.person.ID, f.forge.ID,
+		[]APIIdentity{{Kind: identity.KindLogin, Value: "alias"}}, nil)
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("adding alias = %v, want ErrNotFound", err)
+	}
+	_, err = f.s.EnqueueCollectionJob(ctx, CollectionJobInput{
+		PersonID: f.person.ID, ForgeInstanceID: f.forge.ID, SourceKey: SourceGitHubHistory, OnboardingLogin: "octocat",
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("enqueue = %v, want ErrNotFound", err)
+	}
+	// A restored or older worker's queued job must also be unclaimable.
+	if _, err := f.s.db.Exec(ctx, `INSERT INTO jobs (id, person_id, forge_instance_id, source_key, status)
+		VALUES ($1, $2, $3, 'test', 'queued')`, uuid.New(), f.person.ID, f.forge.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := f.s.ClaimCollectionJob(ctx, "worker", time.Minute); err != nil || found {
+		t.Errorf("claim = %t, %v; want no work", found, err)
+	}
+	if _, replay, err := f.s.ExecutePrivacyTakedown(ctx, input); err != nil || !replay {
+		t.Errorf("replay = %t, %v; want original result", replay, err)
+	}
+}
 
 func TestStoreExecutePrivacyTakedownStopsCollectionAndHidesAssociations(t *testing.T) {
 	f := newIdentityNormalizationFixture(t)

@@ -490,6 +490,10 @@ func syncPersonHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 			return
 		}
 		job, err := s.EnqueueHistoryWithKey(r.Context(), personID, forge.ID, key)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, logger, http.StatusNotFound, "person not found")
+			return
+		}
 		if errors.Is(err, store.ErrIdempotencyConflict) {
 			writeError(w, r, logger, http.StatusConflict, "idempotency key is already assigned to another job")
 			return

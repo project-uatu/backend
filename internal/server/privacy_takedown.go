@@ -27,9 +27,8 @@ func privacyTakedownHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, ok := requirePerson(w, r, s, logger, personID); !ok {
-			return
-		}
+		// The operation checks existence and replay even when normal profile
+		// reads are suppressed or a previously valid hold has expired.
 		key, ok := requestedIdempotencyKey(w, r, logger)
 		if !ok {
 			return
@@ -41,10 +40,6 @@ func privacyTakedownHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		input.Reason = strings.TrimSpace(input.Reason)
 		if input.Reason == "" || len(input.Reason) > 500 {
 			writeError(w, r, logger, http.StatusBadRequest, "reason is required and must be at most 500 bytes")
-			return
-		}
-		if input.LegalHoldUntil != nil && !time.Now().Before(*input.LegalHoldUntil) {
-			writeError(w, r, logger, http.StatusBadRequest, "legal_hold_until must be in the future")
 			return
 		}
 		if input.RetentionPolicy != nil {
@@ -66,6 +61,8 @@ func privacyTakedownHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		})
 		if err != nil {
 			switch {
+			case errors.Is(err, store.ErrExpiredHold):
+				writeError(w, r, logger, http.StatusBadRequest, "legal_hold_until must be in the future")
 			case errors.Is(err, store.ErrNotFound):
 				writeError(w, r, logger, http.StatusNotFound, "person not found")
 			case errors.Is(err, store.ErrIdempotencyConflict):
