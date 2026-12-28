@@ -70,6 +70,7 @@ type scanState struct {
 	Stage     string     `json:"stage"`
 	Page      int        `json:"page"`
 	Start     time.Time  `json:"start,omitempty"`
+	End       time.Time  `json:"end,omitzero"`
 	Cutoff    *time.Time `json:"cutoff,omitempty"`
 	Earliest  *time.Time `json:"earliest,omitempty"`
 	// Exhausted is set when the feed ended before reaching the cutoff.
@@ -77,7 +78,7 @@ type scanState struct {
 }
 
 func decodeState(request event.PageRequest) (scanState, error) {
-	state := scanState{Login: request.OnboardingLogin}
+	state := scanState{Login: request.OnboardingLogin, End: request.Window.To.UTC()}
 	for _, key := range request.IdentityKeys {
 		switch key.IdentityKey.Kind {
 		case identity.KindLogin:
@@ -104,6 +105,9 @@ func decodeState(request event.PageRequest) (scanState, error) {
 		}
 		state.Stage, state.Page = stored.Stage, stored.Page
 		state.Start, state.Cutoff, state.Earliest = stored.Start, stored.Cutoff, stored.Earliest
+		if !stored.End.IsZero() {
+			state.End = stored.End
+		}
 		state.Exhausted = stored.Exhausted
 	}
 	return state, nil
@@ -253,12 +257,17 @@ func (c *Connector) feed(ctx context.Context, request event.PageRequest, state *
 	reachedCutoff := false
 	for _, a := range activities {
 		at := a.Created.UTC()
-		if state.Earliest == nil || at.Before(*state.Earliest) {
-			state.Earliest = &at
+		// The feed is newest first and has no range filter. Keep paging
+		// through newer entries, even when a whole page is beyond End.
+		if at.IsZero() || (!state.End.IsZero() && !at.Before(state.End)) {
+			continue
 		}
-		if state.Cutoff != nil && at.Before(*state.Cutoff) {
+		if at.Before(state.lowerBound()) {
 			reachedCutoff = true
 			continue
+		}
+		if state.Earliest == nil || at.Before(*state.Earliest) {
+			state.Earliest = &at
 		}
 		raw, ok, err := buildEvent(request, state.AccountID, a)
 		if err != nil {
@@ -276,6 +285,13 @@ func (c *Connector) feed(ctx context.Context, request event.PageRequest, state *
 	}
 	state.Page++
 	return events, nil
+}
+
+func (s scanState) lowerBound() time.Time {
+	if s.Cutoff != nil {
+		return *s.Cutoff
+	}
+	return s.Start
 }
 
 func addKnown(report *event.FetchReport, name string) {
@@ -382,7 +398,11 @@ func (c *Connector) heatmap(ctx context.Context, state *scanState, report *event
 		if point.Timestamp <= 0 || point.Contributions < 0 {
 			continue
 		}
-		day := time.Unix(point.Timestamp, 0).UTC().Truncate(24 * time.Hour)
+		at := time.Unix(point.Timestamp, 0).UTC()
+		if at.Before(state.lowerBound()) || (!state.End.IsZero() && !at.Before(state.End)) {
+			continue
+		}
+		day := at.Truncate(24 * time.Hour)
 		byDay[day] += point.Contributions
 	}
 	for day, value := range byDay {
@@ -406,15 +426,15 @@ func feedGap(state *scanState, byDay map[time.Time]int64) *event.Gap {
 	if !state.Exhausted {
 		return nil
 	}
-	from := state.Start
-	if state.Cutoff != nil {
-		from = *state.Cutoff
-	}
+	from := state.lowerBound()
 	if from.IsZero() {
 		return nil
 	}
-	to := time.Now().UTC()
-	if state.Earliest != nil {
+	to := state.End
+	if to.IsZero() {
+		to = time.Now().UTC()
+	}
+	if state.Earliest != nil && state.Earliest.Before(to) {
 		to = *state.Earliest
 	}
 	if state.Cutoff == nil && state.Earliest != nil {

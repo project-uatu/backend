@@ -138,6 +138,89 @@ func TestConnector_incrementalStopsAtCutoff(t *testing.T) {
 	}
 }
 
+func TestConnector_boundedResume(t *testing.T) {
+	server := fakeCodeberg(t)
+	defer server.Close()
+	c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
+	end := time.Date(2025, 12, 30, 9, 0, 0, 0, time.UTC)
+	for _, mode := range []string{"backfill", "incremental"} {
+		t.Run(mode, func(t *testing.T) {
+			from := end.Add(-23 * time.Hour)
+			if mode == "incremental" {
+				from = end.Add(-time.Hour)
+			}
+			request := event.PageRequest{
+				PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: Source, ScanMode: mode,
+				OnboardingLogin: "jane_doe", PageSize: 50, Window: event.Window{From: from, To: end},
+			}
+			first, _, err := c.FetchPage(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Cursor = first.NextCursor
+			request.Window = event.Window{}
+			events, _, reports := drain(t, c, request)
+			if len(events) != 1 || events[0].ExternalID != "merge:3:7" {
+				t.Fatalf("events = %+v, want only the merge", events)
+			}
+			for _, report := range reports {
+				if len(report.Gaps)+len(report.ContributionCounts) != 0 {
+					t.Errorf("unexpected gaps or counts: %+v", report)
+				}
+			}
+		})
+	}
+}
+
+func TestConnector_skipsNewerPageBeforeWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			_, _ = w.Write([]byte(`[{"created":"2025-12-31T00:00:00Z"}]`))
+		case "2":
+			_, _ = w.Write([]byte(page1))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+	c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
+	request := event.PageRequest{
+		PersonID: uuid.New(), ForgeInstanceID: uuid.New(), Source: Source, PageSize: 50,
+		Cursor: `{"stage":"feed","login":"jane_doe","account_id":"5","page":1,"start":"2025-12-29T00:00:00Z"}`,
+		Window: event.Window{To: time.Date(2025, 12, 30, 0, 0, 0, 0, time.UTC)},
+	}
+	events, _, reports := drain(t, c, request)
+	if len(reports) != 3 || len(events) != 1 || events[0].ExternalID != "merge:3:7" {
+		t.Errorf("legacy resume = %d pages, events %+v, want two feed pages and heatmap with only the merge", len(reports), events)
+	}
+}
+
+func TestConnector_heatmapBoundedGap(t *testing.T) {
+	server := fakeCodeberg(t)
+	defer server.Close()
+	c := New(Options{APIURL: server.URL, HTTPClient: server.Client()})
+	from := time.Unix(1760283900, 0).UTC().Truncate(24 * time.Hour)
+	end := from.Add(24 * time.Hour)
+	state := scanState{Login: "jane_doe", Start: from, End: end, Exhausted: true}
+	var report event.FetchReport
+	if err := c.heatmap(t.Context(), &state, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Gaps) != 1 || !report.Gaps[0].To.Equal(end) || !report.Gaps[0].From.Equal(from) {
+		t.Errorf("gaps = %+v, want [%v, %v)", report.Gaps, from, end)
+	}
+	state.End = from
+	state.Start = from.Add(-24 * time.Hour)
+	report = event.FetchReport{}
+	if err := c.heatmap(t.Context(), &state, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ContributionCounts)+len(report.Gaps) != 0 {
+		t.Errorf("out-of-window heatmap leaked into report: %+v", report)
+	}
+}
+
 func TestParseContent(t *testing.T) {
 	tests := []struct{ in, index, title string }{
 		{`["12","Title"]`, "12", "Title"},
