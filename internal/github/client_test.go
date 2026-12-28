@@ -14,6 +14,8 @@ func TestValidLogin(t *testing.T) {
 	}{
 		{"octocat", true},
 		{"octo-cat", true},
+		{"a-b-c", true},
+		{"octo--cat", false},
 		{"Octo123", true},
 		{strings.Repeat("a", 39), true},
 		{"", false},

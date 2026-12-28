@@ -37,7 +37,7 @@ func ValidLogin(user string) bool {
 		valid := char >= 'a' && char <= 'z' ||
 			char >= 'A' && char <= 'Z' ||
 			char >= '0' && char <= '9' ||
-			char == '-' && i > 0 && i < len(user)-1
+			char == '-' && i > 0 && i < len(user)-1 && user[i-1] != '-'
 		if !valid {
 			return false
 		}
