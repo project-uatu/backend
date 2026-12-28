@@ -179,7 +179,8 @@ in the same transaction. Backup retention applies from backup creation.
 Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
-restores offline pending [reconciliation](docs/adr/0019-privacy-recovery.md).
+restores offline pending [reconciliation](docs/restore.md). The offline
+procedure requires migration 022 and independent evidence of the final revision.
 This migration enables no automatic deletion.
 
 After takedown, `GET /v1/persons/{id}/retention` returns the current version,

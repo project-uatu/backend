@@ -1,0 +1,180 @@
+-- Run only on a fenced, isolated restore. See docs/restore.md.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp, public;
+SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '15min';
+SELECT pg_advisory_xact_lock(x'554154554C494E4B'::bigint);
+LOCK TABLE public.privacy_installation, uatu_authority.privacy_installation IN ACCESS EXCLUSIVE MODE;
+
+CREATE TEMP TABLE recovery_input ON COMMIT DROP AS
+SELECT :'backup_id'::uuid AS backup_id, :'sha256'::text AS sha256,
+       :'installation_id'::uuid AS installation_id, :'revision'::bigint AS revision;
+
+DO $$
+DECLARE
+    expected recovery_input%ROWTYPE;
+    current_head public.privacy_installation%ROWTYPE;
+    candidate public.privacy_installation%ROWTYPE;
+    backup uatu_authority.privacy_backup_inventory%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT expected FROM recovery_input;
+    SELECT * INTO STRICT current_head FROM uatu_authority.privacy_installation;
+    SELECT * INTO STRICT candidate FROM public.privacy_installation;
+    SELECT * INTO STRICT backup FROM uatu_authority.privacy_backup_inventory
+    WHERE backup_id = expected.backup_id;
+    IF current_head.installation_id <> expected.installation_id
+       OR current_head.revision <> expected.revision
+       OR candidate.installation_id <> expected.installation_id
+       OR backup.installation_id <> expected.installation_id
+       OR backup.status <> 'available' OR backup.sha256 <> expected.sha256
+       OR backup.captured_at > clock_timestamp()
+       OR backup.revision > current_head.revision
+       OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
+        RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
+    END IF;
+    IF (SELECT count(*) FROM public.schema_migrations) <> 22
+       OR (SELECT max(version) FROM public.schema_migrations) IS DISTINCT FROM 22
+       OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
+                  WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
+        RAISE EXCEPTION 'incompatible recovery schema';
+    END IF;
+    -- Both histories must be contiguous. An interrupted retry may already
+    -- have committed the final revision, but may never rewrite its prefix.
+    IF (SELECT count(*) <> expected.revision OR count(DISTINCT revision) <> expected.revision
+               OR coalesce(max(revision), 0) <> expected.revision FROM uatu_authority.privacy_revisions)
+       OR (SELECT count(*) <> candidate.revision OR count(DISTINCT revision) <> candidate.revision
+               OR coalesce(max(revision), 0) <> candidate.revision FROM public.privacy_revisions)
+       OR EXISTS (SELECT * FROM public.privacy_ledger EXCEPT SELECT * FROM uatu_authority.privacy_ledger)
+       OR EXISTS (SELECT * FROM public.privacy_redactions EXCEPT SELECT * FROM uatu_authority.privacy_redactions)
+       OR EXISTS (SELECT * FROM public.privacy_ledger_claims EXCEPT SELECT * FROM uatu_authority.privacy_ledger_claims)
+       OR EXISTS (SELECT * FROM public.privacy_ledger_events EXCEPT SELECT * FROM uatu_authority.privacy_ledger_events)
+       OR EXISTS (SELECT * FROM public.privacy_backups EXCEPT SELECT * FROM uatu_authority.privacy_backups)
+       OR EXISTS (SELECT * FROM public.privacy_backup_destructions EXCEPT SELECT * FROM uatu_authority.privacy_backup_destructions)
+       OR EXISTS (SELECT * FROM public.privacy_held_names EXCEPT SELECT * FROM uatu_authority.privacy_held_names) THEN
+        RAISE EXCEPTION 'missing or divergent privacy history';
+    END IF;
+    IF EXISTS (SELECT 1 FROM uatu_authority.privacy_ledger GROUP BY person_id HAVING count(*) <> max(policy_version))
+       OR EXISTS (SELECT 1 FROM uatu_authority.privacy_revisions r
+               LEFT JOIN uatu_authority.identity_operations o ON o.id = r.operation_id
+               WHERE o.person_id IS DISTINCT FROM r.person_id OR o.kind IS DISTINCT FROM r.kind)
+       OR EXISTS (SELECT 1 FROM uatu_authority.privacy_states ps
+                  FULL JOIN (SELECT DISTINCT ON (person_id) * FROM uatu_authority.privacy_ledger
+                             ORDER BY person_id, policy_version DESC) l USING (person_id)
+                  WHERE ps.takedown_at IS DISTINCT FROM l.takedown_at
+                     OR ps.legal_hold_until IS DISTINCT FROM l.legal_hold_until
+                     OR (l.revision IS NOT NULL AND (ps.deletion_state <> l.deletion_state
+                         OR ps.retention_policy <> jsonb_build_object('derived_days', l.derived_days,
+                            'raw_days', l.raw_days, 'backup_days', l.backup_days, 'audit_days', l.audit_days))))
+       OR EXISTS (SELECT 1 FROM public.privacy_states c LEFT JOIN uatu_authority.privacy_states a USING (person_id)
+                  WHERE c.takedown_at IS NOT NULL AND a.takedown_at IS NULL) THEN
+        RAISE EXCEPTION 'privacy decision lacks matching state or audit';
+    END IF;
+    -- Fail closed on identity drift. A UUID alone cannot disambiguate an
+    -- intervening split, merge, reassignment or newly created subject.
+    IF EXISTS (SELECT 1 FROM uatu_authority.privacy_revisions r
+               LEFT JOIN public.persons p ON p.id = r.person_id WHERE p.id IS NULL)
+       OR EXISTS (SELECT 1 FROM public.persons c LEFT JOIN uatu_authority.persons a USING (id)
+                  WHERE a.id IS NULL OR c.merged_into IS DISTINCT FROM a.merged_into)
+       OR EXISTS (SELECT identity_key_id, person_id FROM public.identity_assignments
+                  EXCEPT SELECT identity_key_id, person_id FROM uatu_authority.identity_assignments)
+       OR EXISTS (SELECT identity_key_id, person_id FROM uatu_authority.identity_assignments
+                  EXCEPT SELECT identity_key_id, person_id FROM public.identity_assignments) THEN
+        RAISE EXCEPTION 'identity mapping requires manual review';
+    END IF;
+    -- No destructive stage is supported by schema 022. Never infer erasure
+    -- from a timestamp or try to repair missing destructive history.
+    IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)
+               WHERE a.deletion_state IN ('deleted','takedown_complete')
+                 AND c.deletion_state IS DISTINCT FROM a.deletion_state)
+       OR EXISTS (SELECT 1 FROM public.privacy_states ps
+                  WHERE ps.deletion_state = 'deleted' AND (
+                      EXISTS (SELECT 1 FROM public.identity_assignments ia WHERE ia.person_id = ps.person_id)
+                      OR EXISTS (SELECT 1 FROM public.event_people ep WHERE ep.person_id = ps.person_id)
+                      OR EXISTS (SELECT 1 FROM public.privacy_ledger l JOIN public.privacy_ledger_events e USING (revision)
+                                 JOIN public.raw_events r ON r.id = e.raw_event_id WHERE l.person_id = ps.person_id))) THEN
+        RAISE EXCEPTION 'unsupported post-backup erasure';
+    END IF;
+END $$;
+
+-- Copy the original audit records, including their idempotency bindings.
+-- A conflicting key aborts the transaction. No artifact bytes are imported.
+INSERT INTO public.identity_operations
+SELECT * FROM uatu_authority.identity_operations
+WHERE kind IN ('takedown','retention','redact','delete','deletion_check','export','download')
+ON CONFLICT (id) DO NOTHING;
+DO $$
+DECLARE
+    next_version bigint;
+BEGIN
+    SELECT greatest((SELECT last_value FROM uatu_authority.identity_normalizer_version_seq),
+                    max(normalizer_version)) + 1 INTO next_version FROM public.identity_operations;
+    IF (SELECT last_value FROM public.identity_normalizer_version_seq) < next_version THEN
+        EXECUTE format('ALTER SEQUENCE public.identity_normalizer_version_seq RESTART WITH %s', next_version);
+    END IF;
+END $$;
+INSERT INTO public.privacy_ledger SELECT * FROM uatu_authority.privacy_ledger ORDER BY revision
+ON CONFLICT (revision) DO NOTHING;
+INSERT INTO public.privacy_redactions SELECT * FROM uatu_authority.privacy_redactions ORDER BY revision
+ON CONFLICT (revision) DO NOTHING;
+INSERT INTO public.privacy_ledger_claims SELECT * FROM uatu_authority.privacy_ledger_claims ON CONFLICT DO NOTHING;
+INSERT INTO public.privacy_ledger_events SELECT * FROM uatu_authority.privacy_ledger_events ON CONFLICT DO NOTHING;
+INSERT INTO public.privacy_held_names SELECT * FROM uatu_authority.privacy_held_names ON CONFLICT DO NOTHING;
+
+-- The immutable history has already been replayed. Project its current
+-- state without generating duplicate initial decisions or new revisions.
+ALTER TABLE public.privacy_states DISABLE TRIGGER capture_privacy_takedown;
+INSERT INTO public.privacy_states SELECT * FROM uatu_authority.privacy_states
+ON CONFLICT (person_id) DO UPDATE SET takedown_at = excluded.takedown_at,
+    retention_policy = excluded.retention_policy, legal_hold_until = excluded.legal_hold_until,
+    deletion_state = excluded.deletion_state, updated_at = excluded.updated_at;
+ALTER TABLE public.privacy_states ENABLE TRIGGER capture_privacy_takedown;
+UPDATE public.privacy_installation SET revision = (SELECT revision FROM recovery_input);
+
+ALTER TABLE public.privacy_backups DISABLE TRIGGER validate_backup;
+INSERT INTO public.privacy_backups SELECT * FROM uatu_authority.privacy_backups ON CONFLICT DO NOTHING;
+ALTER TABLE public.privacy_backups ENABLE TRIGGER validate_backup;
+INSERT INTO public.privacy_backup_destructions SELECT * FROM uatu_authority.privacy_backup_destructions ON CONFLICT DO NOTHING;
+
+DELETE FROM public.privacy_exports;
+UPDATE public.persons SET display_name = NULL
+WHERE id IN (SELECT person_id FROM public.privacy_redactions) AND display_name IS NOT NULL;
+CREATE TEMP TABLE suppressed ON COMMIT DROP AS
+SELECT person_id FROM public.privacy_states WHERE takedown_at IS NOT NULL;
+UPDATE public.sync_runs SET status = 'canceled', finished_at = now()
+WHERE person_id IN (SELECT person_id FROM suppressed) AND status IN ('queued','running');
+UPDATE public.jobs SET status = 'canceled', lease_owner = '', lease_expires_at = NULL,
+    fencing_token = NULL, last_error = 'privacy recovery', updated_at = now()
+WHERE person_id IN (SELECT person_id FROM suppressed) AND status IN ('queued','running');
+-- Match takedown without deleting retained links. Shared records require
+-- separate review before publication; never erase the other owner's data.
+UPDATE public.normalized_events SET is_current = false
+WHERE is_current AND raw_event_id IN (
+    SELECT n.raw_event_id FROM public.normalized_events n
+    JOIN public.event_people ep ON ep.normalized_event_id = n.id
+    JOIN suppressed s ON s.person_id = ep.person_id);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT * FROM uatu_authority.privacy_revisions EXCEPT SELECT * FROM public.privacy_revisions)
+       OR EXISTS (SELECT * FROM uatu_authority.identity_operations
+                  WHERE kind IN ('takedown','retention','redact','delete','deletion_check','export','download')
+                  EXCEPT SELECT * FROM public.identity_operations)
+       OR EXISTS (SELECT * FROM uatu_authority.privacy_states EXCEPT SELECT * FROM public.privacy_states)
+       OR EXISTS (SELECT * FROM uatu_authority.privacy_held_names EXCEPT SELECT * FROM public.privacy_held_names)
+       OR EXISTS (SELECT * FROM uatu_authority.privacy_backups EXCEPT SELECT * FROM public.privacy_backups)
+       OR EXISTS (SELECT * FROM uatu_authority.privacy_backup_destructions EXCEPT SELECT * FROM public.privacy_backup_destructions)
+       OR EXISTS (SELECT 1 FROM public.privacy_exports)
+       OR EXISTS (SELECT 1 FROM public.event_people ep JOIN suppressed USING (person_id)
+                  JOIN public.normalized_events n ON n.id = ep.normalized_event_id WHERE n.is_current)
+       OR EXISTS (SELECT 1 FROM public.jobs JOIN suppressed USING (person_id) WHERE status IN ('queued','running'))
+       OR EXISTS (SELECT 1 FROM public.persons p JOIN public.privacy_redactions r ON p.id = r.person_id
+                  WHERE p.display_name IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM uatu_authority.privacy_backup_inventory b JOIN recovery_input USING (backup_id)
+                  WHERE b.expires_at <= clock_timestamp()) THEN
+        RAISE EXCEPTION 'recovery verification failed';
+    END IF;
+END $$;
+SELECT installation_id, revision, backup_id, (SELECT count(*) FROM suppressed) AS suppressed_people,
+       clock_timestamp() AS verified_at FROM recovery_input;
+COMMIT;
