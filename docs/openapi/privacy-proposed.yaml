@@ -48,88 +48,6 @@ paths:
           $ref: ./v1.yaml#/components/responses/Error
         default:
           $ref: ./v1.yaml#/components/responses/Error
-  /v1/persons/{id}/exports:
-    post:
-      operationId: createPrivacyExport
-      summary: Create a private export of recorded activity totals
-      description: |
-        Half-open interval of at most 366 days. Group by UTC day, source and
-        event kind. Count distinct current events for this person. Sort by these
-        keys. Reject more than 10,000 rows or 1 MiB encoded with 413; never
-        truncate. Exclude identity keys, email, payloads, names, titles and URLs.
-        Audit purpose, recipient reference and SHA-256 of the exact bytes.
-        Expire after 24 hours or revoke sooner at takedown or redaction.
-        Replay returns metadata without recreating or extending the artifact.
-      parameters:
-        - $ref: ./v1.yaml#/components/parameters/personID
-        - $ref: "#/components/parameters/key"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [purpose, recipient, format, from, to]
-              properties:
-                purpose: { $ref: "#/components/schemas/Reason" }
-                recipient: { type: string, pattern: '^[A-Za-z0-9_-]{1,100}$' }
-                format: { type: string, enum: [json, csv] }
-                from: { type: string, format: date-time }
-                to: { type: string, format: date-time }
-      responses:
-        "201":
-          $ref: "#/components/responses/Artifact"
-        "200":
-          $ref: "#/components/responses/Artifact"
-        "409":
-          $ref: ./v1.yaml#/components/responses/Error
-        "413":
-          $ref: ./v1.yaml#/components/responses/Error
-        default:
-          $ref: ./v1.yaml#/components/responses/Error
-  /v1/persons/{id}/exports/{export_id}/downloads:
-    post:
-      operationId: downloadPrivacyExport
-      summary: Authorize and audit a download of an existing private artifact
-      description: |
-        Bind the request key to both path IDs. Recheck ownership, takedown,
-        revocation and expiry even on replay. Return 404 for unavailable
-        artifacts. Return the original bytes without regenerating them.
-      parameters:
-        - $ref: ./v1.yaml#/components/parameters/personID
-        - $ref: "#/components/parameters/key"
-        - name: export_id
-          in: path
-          required: true
-          schema: { type: string, format: uuid }
-      responses:
-        "200":
-          description: Recorded event totals in the requested format
-          content:
-            application/json:
-              schema:
-                type: array
-                maxItems: 10000
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [date, source, kind, count]
-                  properties:
-                    date: { type: string, format: date }
-                    source: { type: string }
-                    kind: { type: string }
-                    count: { type: integer, minimum: 1 }
-            text/csv:
-              schema:
-                type: string
-                description: UTF-8 CSV with date, source, kind and count columns in that order.
-        "404":
-          $ref: ./v1.yaml#/components/responses/Error
-        "409":
-          $ref: ./v1.yaml#/components/responses/Error
-        default:
-          $ref: ./v1.yaml#/components/responses/Error
   /v1/persons/{id}/redactions:
     post:
       operationId: redactPrivacyCopies
@@ -192,24 +110,6 @@ components:
                 properties:
                   operation_id: { type: string, format: uuid }
                   outcome: { type: string, enum: [held, early, more, derived_complete, raw_complete, complete, review_required] }
-    Artifact:
-      description: Private export metadata
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [data]
-            properties:
-              data:
-                type: object
-                additionalProperties: false
-                required: [operation_id, export_id, format, sha256, expires_at]
-                properties:
-                  operation_id: { type: string, format: uuid }
-                  export_id: { type: string, format: uuid }
-                  format: { type: string, enum: [json, csv] }
-                  sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
-                  expires_at: { type: string, format: date-time }
     Redaction:
       description: Safe result without prior field values
       content:

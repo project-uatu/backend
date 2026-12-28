@@ -24,6 +24,7 @@ const (
 	IdentityOperationClaim     = "claim"
 	IdentityOperationTakedown  = "takedown"
 	IdentityOperationExport    = "export"
+	IdentityOperationDownload  = "download"
 	IdentityOperationRedact    = "redact"
 	IdentityOperationDelete    = "delete"
 	IdentityOperationRetention = "retention"
@@ -109,7 +110,7 @@ func identityOperationRequestHash(input IdentityOperationInput) (string, error) 
 func normalizeIdentityOperationInput(input IdentityOperationInput) (IdentityOperationInput, string, error) {
 	switch input.Kind {
 	case IdentityOperationMerge, IdentityOperationSplit, IdentityOperationRename, IdentityOperationClaim,
-		IdentityOperationTakedown, IdentityOperationExport, IdentityOperationRedact, IdentityOperationDelete, IdentityOperationRetention:
+		IdentityOperationTakedown, IdentityOperationExport, IdentityOperationDownload, IdentityOperationRedact, IdentityOperationDelete, IdentityOperationRetention:
 	default:
 		return IdentityOperationInput{}, "", errors.New("unsupported identity operation kind")
 	}
