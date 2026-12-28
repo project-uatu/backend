@@ -819,8 +819,10 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 		return false, err
 	}
 	provider := ""
+	var hasRemovals bool
 	if len(page.Events) > 0 {
-		if err := tx.QueryRow(ctx, "SELECT provider FROM forge_instances WHERE id = $1", claim.ForgeInstanceID).Scan(&provider); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT provider, EXISTS (SELECT 1 FROM privacy_raw_removals)
+			FROM forge_instances WHERE id = $1`, claim.ForgeInstanceID).Scan(&provider, &hasRemovals); err != nil {
 			return false, fmt.Errorf("load forge provider for actor validation: %w", err)
 		}
 	}
@@ -840,8 +842,18 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 		if string(raw.Source) != claim.SourceKey {
 			return false, fmt.Errorf("connector event source %q does not match job source %q", raw.Source, claim.SourceKey)
 		}
-		if _, err := normalizeRawEventActors(provider, raw.Actors); err != nil {
+		values, err := normalizeRawEventActors(provider, raw.Actors)
+		if err != nil {
 			return false, fmt.Errorf("validate actor values for event %s: %w", raw.ExternalID, err)
+		}
+		if hasRemovals {
+			skip, err := rawSuppressed(ctx, tx, raw, values)
+			if err != nil {
+				return false, err
+			}
+			if skip {
+				continue
+			}
 		}
 		actorJSON, err := json.Marshal(raw.Actors)
 		if err != nil {
@@ -1369,6 +1381,30 @@ func assignedActorKeys(ctx context.Context, tx pgx.Tx, personID, instanceID uuid
 		return nil, fmt.Errorf("iterate assigned collection identities: %w", err)
 	}
 	return keys, nil
+}
+
+// Skip the entire original even when another person's scan found it.
+func rawSuppressed(ctx context.Context, tx pgx.Tx, raw event.RawEvent, values []string) (bool, error) {
+	scopes := make([]uuid.UUID, len(values))
+	kinds := make([]string, len(values))
+	for i, actor := range raw.Actors {
+		if actor.Key.ForgeInstanceID != nil {
+			scopes[i] = *actor.Key.ForgeInstanceID
+		}
+		kinds[i] = string(actor.Key.IdentityKey.Kind)
+	}
+	var skip bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM privacy_raw_removals
+		               WHERE category = 'event' AND fingerprint = privacy_fingerprint($1,'event',$2))
+		    OR EXISTS (SELECT 1 FROM unnest($3::uuid[], $4::text[], $5::text[]) a(scope,kind,value)
+		               JOIN privacy_raw_removals r ON r.category = 'identity'
+		                   AND r.fingerprint = privacy_fingerprint(a.scope,a.kind,a.value))`,
+		raw.ForgeInstanceID, raw.ExternalID, scopes, kinds, values).Scan(&skip)
+	if err != nil {
+		return false, fmt.Errorf("check raw suppression: %w", err)
+	}
+	return skip, nil
 }
 
 func upsertRawEvent(ctx context.Context, tx pgx.Tx, raw event.RawEvent, actorJSON []byte, successful bool, provider string) (uuid.UUID, bool, error) {

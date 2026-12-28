@@ -180,7 +180,7 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure supports matching schema versions 022 or 023 and requires independent
+procedure supports matching schema versions 022, 023 or 024 and requires independent
 evidence of the final revision.
 This migration enables no automatic deletion.
 
@@ -247,6 +247,15 @@ requires review. The original evidence, identities and audit history remain.
 Policy replacement is blocked after cleanup starts. Hold changes remain
 available. A completed derived batch requires review until a raw-stage
 scheduler exists.
+
+Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
+Only the test binary can erase originals, source accounts and identity keys.
+Collection skips events matching an erased source ID or normalized actor,
+including matches on another contributor's scan. Suppression fingerprints
+are restricted personal data. Shared originals stay intact until all recorded
+owners have completed derived cleanup and reached their raw deadlines without
+a hold. Unresolved cases require review. Audit minimization and production
+execution remain pending.
 
 **Private export procedure (migration 019).** Use the operator bearer credential
 on both requests. Verify the recipient and purpose before creating an export.

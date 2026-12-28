@@ -33,7 +33,7 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23)
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24)
        OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
@@ -84,7 +84,7 @@ BEGIN
     END IF;
     -- Do not replay destructive batches against a different recovery point.
     -- Require identical dispositions and verify pre-backup cleanup directly.
-    IF (SELECT max(version) FROM public.schema_migrations) = 23 THEN
+    IF (SELECT max(version) FROM public.schema_migrations) >= 23 THEN
         IF EXISTS (SELECT * FROM uatu_authority.privacy_derived_batches EXCEPT SELECT * FROM public.privacy_derived_batches)
            OR EXISTS (SELECT * FROM public.privacy_derived_batches EXCEPT SELECT * FROM uatu_authority.privacy_derived_batches)
            OR EXISTS (SELECT * FROM uatu_authority.privacy_derived_events EXCEPT SELECT * FROM public.privacy_derived_events)
@@ -102,6 +102,36 @@ BEGIN
                OR EXISTS (SELECT 1 FROM public.checkpoints WHERE person_id = b.person_id)
                OR EXISTS (SELECT 1 FROM public.known_repositories WHERE person_id = b.person_id))) THEN
             RAISE EXCEPTION 'derived cleanup differs or erased records remain';
+        END IF;
+    END IF;
+    IF (SELECT max(version) FROM public.schema_migrations) = 24 THEN
+        IF EXISTS (SELECT * FROM uatu_authority.privacy_raw_batches EXCEPT SELECT * FROM public.privacy_raw_batches)
+           OR EXISTS (SELECT * FROM public.privacy_raw_batches EXCEPT SELECT * FROM uatu_authority.privacy_raw_batches)
+           OR EXISTS (SELECT * FROM uatu_authority.privacy_raw_removals EXCEPT SELECT * FROM public.privacy_raw_removals)
+           OR EXISTS (SELECT * FROM public.privacy_raw_removals EXCEPT SELECT * FROM uatu_authority.privacy_raw_removals)
+           OR EXISTS (SELECT 1 FROM public.raw_events e JOIN public.privacy_raw_removals r
+                      ON r.category = 'event' AND (e.id = r.record_id OR
+                         public.privacy_fingerprint(e.forge_instance_id,'event',e.external_id) = r.fingerprint))
+           OR EXISTS (SELECT 1 FROM public.identity_keys k JOIN public.privacy_raw_removals r
+                      ON r.category = 'identity' AND (k.id = r.record_id OR
+                         public.privacy_fingerprint(k.forge_instance_id,k.kind,k.normalized_value) = r.fingerprint))
+           OR EXISTS (SELECT 1 FROM public.raw_event_actor_keys a JOIN public.privacy_raw_removals r
+                      ON r.category = 'identity' AND
+                         public.privacy_fingerprint(a.forge_instance_id,a.kind,a.normalized_value) = r.fingerprint)
+           OR EXISTS (SELECT 1 FROM public.source_accounts s JOIN public.privacy_raw_removals r
+                      ON r.category = 'account' AND
+                         public.privacy_fingerprint(s.forge_instance_id,'account_id',s.account_id) = r.fingerprint)
+           OR EXISTS (SELECT 1 FROM public.privacy_raw_batches b WHERE b.complete AND (
+               EXISTS (SELECT 1 FROM public.identity_claims WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.source_accounts WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.privacy_ledger_claims c JOIN public.privacy_ledger l USING (revision)
+                          WHERE l.person_id = b.person_id AND c.person_id = b.person_id
+                          AND NOT EXISTS (SELECT 1 FROM public.privacy_raw_removals r
+                                          WHERE r.category = 'identity' AND r.record_id = c.identity_key_id))
+               OR EXISTS (SELECT 1 FROM public.privacy_derived_events d WHERE d.person_id = b.person_id
+                          AND NOT EXISTS (SELECT 1 FROM public.privacy_raw_removals r
+                                          WHERE r.category = 'event' AND r.record_id = d.raw_event_id)))) THEN
+            RAISE EXCEPTION 'raw erasure differs or erased records remain';
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)

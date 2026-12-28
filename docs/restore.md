@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for matching schemas 022 or 023, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022, 023 or 024, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -85,7 +85,7 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 022 or 023. From the repository root:
+Build the Uatu version containing migration 022, 023 or 024. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -125,4 +125,26 @@ The test exercises a hold and release, partial cleanup, replay, normalization,
 and a real dump after derived cleanup. It reconciles twice, then injects a
 queued job to verify the candidate is rejected. Separate cases exercise
 shared evidence under hold, ambiguous attribution and transaction rollback.
-This does not validate raw erasure, production fencing or identity remapping.
+
+## Raw erasure drill
+
+With migration 024 and the same disposable cluster and environment:
+
+```sh
+go test ./internal/store -count=1 -run '^TestRawErasure' -v
+```
+
+The test binary fences writers with table locks and removes up to 100 events,
+accounts or identity keys per transaction, including dependent rows. Each
+batch advances the installation revision. A final empty pass verifies exhaustion.
+The drill covers rollback, replay, shared evidence under hold, release, and
+another contributor's collection page. It dumps both exclusive and shared
+cases after erasure, reconciles twice and rejects a reinserted original under
+a different UUID. Recovery requires matching batch and removal records.
+
+Restrict access to `privacy_raw_removals`: installation-scoped SHA-256
+fingerprints permit matching and may identify guessed values. Keep this
+history with the recovery authority. Never use a raw completion receipt as
+proof of audit expiration or backup destruction. A retained shared original
+blocks completion; producing a minimized replacement for active contributors,
+identity remapping and production fencing remain unvalidated.
