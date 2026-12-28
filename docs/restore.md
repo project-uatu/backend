@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for matching schemas 022 through 026, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022 through 027, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -9,8 +9,8 @@ It does not implement staged erasure or establish that deletion is safe to enabl
 
 1. Stop API and worker replicas, schedulers and all other writers. Disable
    automatic restarts. Block service credentials and traffic to the recovery
-   cluster. These are external controls: Uatu startup does not enforce the
-   fence. Maintain it through verification and explicit operator approval.
+   cluster. Maintain these external controls through verification and explicit
+   operator approval. Drain existing connections and in-flight transactions.
 2. Obtain an independently protected lossless source, such as a synchronous
    standby verified to include all acknowledged commits. Record the final
    `installation_id` and `revision` from `privacy_installation` on the fenced
@@ -32,7 +32,10 @@ Use a fresh disposable database owned by a dedicated recovery role. It must
 have no untrusted users or extensions. Set `PGDATABASE` to this empty database
 and use the normal secure PostgreSQL connection settings. Keep credentials
 out of command lines. The following commands assume the only application
-schema in each dump is `public`. Stop on every error.
+schema in each dump is `public`. Stop on every error. Inspect each archive
+with `pg_restore -l`. If it includes `CREATE SCHEMA public`, omit creation
+of the empty `public` schema before loading it (remove the default empty
+schema only on a newly created, disposable database).
 
 ```sh
 set -eu
@@ -81,10 +84,59 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
   policy and retain receipts. Never discard the independent recovery source
   while it is needed for outstanding obligations.
 
+## Operator approval
+
+Schema 027 adds a second fence for complete `pg_dump` / `pg_restore`
+copies. PostgreSQL refreshes `privacy_database_instance` during restore.
+The generated UUID must match `privacy_runtime` for a runtime connection to
+be admitted. Restarts retain the UUID. Never refresh this view on a live
+installation. A staging database with a `uatu_authority` schema or pending
+verification is always blocked. Keep all recovery tables and the materialized
+view under operator ownership. Grant the runtime role only `SELECT` on
+`privacy_runtime_status` for this check.
+
+The first application of 027 enrolls the database it runs against. Never
+use migration to authorize an older restore. Schemas 022–026 require the
+external approval process above before upgrading. Physical backups, PITR,
+replica promotion, data-only loads and older binaries can retain or ignore
+the binding. Keep those deployments fenced independently. The check cannot
+drain active requests, attest to a standby's freshness or replace network
+and credential isolation.
+
+1. Record the **second committed** `verification_id` with `repeated = t`.
+   Both runs must be on the same staging instance with identical recovery
+   inputs and suppression count. After any failed check, keep the fence and
+   repeat verification. Never use a prior ticket to reopen a different copy.
+2. Export staging with `pg_dump -Fc --no-privileges --schema=public`.
+   Record and verify the exact archive digest externally. Restore it with
+   `pg_restore --exit-on-error --no-owner --no-privileges` into the new
+   isolated final database. Keep service access disabled. Set `PGDATABASE`
+   to that database. Record its `SELECT instance_id FROM
+   public.privacy_database_instance` in the ticket. Verify the final copy,
+   including the checks above, with restricted SQL access.
+3. Independently reconfirm the original backup's eligibility, the authority
+   head and the approved final instance. Supply the ticket UUID and verification
+   ID from the operator's record. Use the original candidate digest here.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 \
+  -v installation_id="$FINAL_INSTALLATION" -v revision="$FINAL_REVISION" \
+  -v backup_id="$BACKUP_ID" -v sha256="$VERIFIED_CANDIDATE_SHA256" \
+  -v verification_id="$VERIFICATION_ID" -v instance_id="$FINAL_INSTANCE_ID" \
+  -v ticket_id="$TICKET_ID" -f internal/store/recovery/approve.sql
+```
+
+4. Require a committed approval receipt and `SELECT admitted FROM
+   public.privacy_runtime_status` returning true. Approval consumes the
+   verification on this copy and records the operator's database login.
+   Run isolated application checks before permitting traffic. Keep the
+   installation offline if any check fails. A further logical restore of
+   the approved database requires a new reconciliation and approval.
+
 ## Identity moves
 
 Keep `identity_moves.sql` beside `reconcile.sql`. Run only the latter. With
-matching schema 026, recovery can apply a direct merge or split followed by
+matching schema 026 or 027, recovery can apply a direct merge or split followed by
 takedown of its target. The move receipt must identify every changed claim.
 The authoritative superseded claim must match the backup, and the target's
 initial ledger must reference both owners' claims and the affected events.
@@ -121,7 +173,7 @@ reads, worker claims, export revocation, request replay and normalization.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 022 through 026. From the repository root:
+Build the Uatu version containing migration 027. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -134,7 +186,9 @@ pre-existing deletion tombstone, advances the source with a takedown, hold
 and redaction, restores the old dump and tests stale authority, missing
 history, wrong digest, foreign installation, expiration, identity drift,
 rollback and repeated reconciliation. It checks retained raw evidence,
-suppression, lease cancellation and artifact removal. It does not test a real
+suppression, lease cancellation, artifact removal and startup rejection in
+both modes. The identity move drill also verifies approval on a fresh final
+database and rejection of a subsequent copy. These drills do not test a real
 deletion worker, failover freshness, shared-record erasure, or deployment
 fencing. Those release checks remain outstanding.
 

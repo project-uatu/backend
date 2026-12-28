@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	commitpkg "github.com/project-uatu/backend/internal/commit"
 )
@@ -50,6 +52,9 @@ type Store struct {
 // running binary requires.
 var ErrSchemaIncompatible = errors.New("database schema is not compatible with this release")
 
+// ErrRecoveryFenced means the database has no approval for this instance.
+var ErrRecoveryFenced = errors.New("database is fenced pending offline recovery and operator approval")
+
 // Open connects to PostgreSQL and verifies that the schema contains every
 // migration this release needs. It never changes the schema; run Migrate first.
 // A schema that is newer than this release is accepted so that old replicas
@@ -63,7 +68,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	if options.CommitMaxRepos < 1 {
 		return nil, errors.New("commit repository limit must be positive")
 	}
-	pool, err := openPool(ctx, options)
+	pool, err := openPool(ctx, options, true)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +84,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 func Migrate(ctx context.Context, options Options) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	pool, err := openPool(ctx, options)
+	pool, err := openPool(ctx, options, false)
 	if err != nil {
 		return err
 	}
@@ -95,7 +100,24 @@ func (s *Store) Ready(ctx context.Context) error {
 	return checkSchema(ctx, s.db)
 }
 
-func openPool(ctx context.Context, options Options) (*pgxpool.Pool, error) {
+// Recheck every checkout, including existing connections after a database
+// replacement. External fencing must drain operations already in flight.
+func checkAdmission(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var admitted bool
+	if err := conn.QueryRow(ctx, `SELECT admitted FROM privacy_runtime_status`).Scan(&admitted); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return false, fmt.Errorf("%w: runtime status is missing; run uatu migrate on a trusted database", ErrSchemaIncompatible)
+		}
+		return false, fmt.Errorf("check recovery approval: %w", err)
+	}
+	if !admitted {
+		return false, ErrRecoveryFenced
+	}
+	return true, nil
+}
+
+func openPool(ctx context.Context, options Options, runtime bool) (*pgxpool.Pool, error) {
 	if options.URL == "" {
 		return nil, errors.New("UATU_DATABASE_URL is required")
 	}
@@ -116,6 +138,9 @@ func openPool(ctx context.Context, options Options) (*pgxpool.Pool, error) {
 	config.MinConns = options.MinConns
 	config.MaxConns = options.MaxConns
 	config.ConnConfig.ConnectTimeout = options.ConnectTimeout
+	if runtime {
+		config.PrepareConn = checkAdmission
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

@@ -20,7 +20,7 @@ JOIN uatu_authority.privacy_ledger_claims new_ref ON new_ref.revision = l.revisi
 JOIN public.persons src ON src.id = c.person_id AND src.merged_into IS NULL
 JOIN uatu_authority.persons final_src ON final_src.id = src.id
 JOIN uatu_authority.persons dest ON dest.id = a.person_id AND dest.merged_into IS NULL
-WHERE (SELECT max(version) FROM public.schema_migrations) = 26
+WHERE (SELECT max(version) FROM public.schema_migrations) IN (26,27)
   AND c.person_id <> a.person_id AND op.kind IN ('merge','split')
   AND final_src.merged_into IS NOT DISTINCT FROM CASE WHEN op.kind = 'merge' THEN dest.id END
   AND ((op.kind = 'split' AND dest.created_at = op.created_at)
