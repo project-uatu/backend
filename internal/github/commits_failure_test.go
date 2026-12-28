@@ -16,6 +16,93 @@ import (
 	"github.com/project-uatu/backend/internal/identity"
 )
 
+// Compare the accepted job-wide budget with a hypothetical reset on every
+// persisted page. Only the simulated runner changes; connector policy is shared.
+func TestCommitConnector_retryCost(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		restore, outage bool
+		requests, gaps  int
+	}{
+		{"job budget", false, false, 27, 6},
+		{"restore on progress", true, false, 29, 5},
+		{"outage", false, true, 12, 0},
+		{"outage with restore", true, true, 14, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Five persistent failures followed by a repository that would
+			// recover on its third listing. An outage also fails the probe.
+			var lastListings, calls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if strings.HasSuffix(r.URL.Path, "/commits") {
+					if r.URL.Path == "/repos/org/f/commits" {
+						lastListings++
+						if lastListings == 3 {
+							_, _ = w.Write([]byte(`[]`))
+							return
+						}
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if tt.outage && calls > 1 {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":7,"visibility":"public","full_name":"` + strings.TrimPrefix(r.URL.Path, "/repos/") + `"}`))
+			}))
+			defer server.Close()
+			client := NewClient("", server.Client())
+			client.baseURL = server.URL
+			connector, err := NewCommitConnector(client, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+			request := event.PageRequest{
+				ForgeInstanceID: uuid.New(), Source: CommitSource, PageSize: 100, CurrentLogin: "jane",
+				KnownRepositories: []string{"org/a", "org/b", "org/c", "org/d", "org/e", "org/f"},
+				Window:            event.Window{From: start, To: start.Add(24 * time.Hour)},
+			}
+			var retries, gaps int
+			for range 50 {
+				request.LastAttempt = retries == 9
+				page, report, err := connector.FetchPage(t.Context(), request)
+				gaps += len(report.Gaps)
+				if err != nil {
+					if request.LastAttempt {
+						if !tt.outage {
+							t.Fatal(err)
+						}
+						break
+					}
+					retries++
+					request.CursorFailedFetches++
+					if report.ServerFailure {
+						request.CursorFailures++
+					}
+					continue
+				}
+				if page.Done {
+					if tt.outage {
+						t.Fatal("outage completed the scan")
+					}
+					break
+				}
+				request.Cursor = page.NextCursor
+				request.CursorFailures, request.CursorFailedFetches = 0, 0
+				if tt.restore {
+					retries = 0
+				}
+			}
+			if calls != tt.requests || gaps != tt.gaps {
+				t.Errorf("requests/gaps = %d/%d, want %d/%d", calls, gaps, tt.requests, tt.gaps)
+			}
+		})
+	}
+}
+
 func TestCommitConnector_persistentServerFailures(t *testing.T) {
 	tests := []struct {
 		name           string
