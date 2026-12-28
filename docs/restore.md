@@ -65,9 +65,9 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
   count. Verify current policies, held evidence, audit operations and inventory
   against the authority. Inspect `privacy_deletion_schedule` without starting
   deletion. No expired recovery point may be used.
-- A changed identity owner, missing subject, changed merge target or unsupported
-  post-backup erasure requires a new recovery point with the resolved mapping
-  or completed erasure. Keep both old and new owners offline until resolved.
+- An unverified identity move, missing subject or unsupported post-backup
+  erasure requires a new recovery point with the resolved mapping or completed
+  erasure. Keep both old and new owners offline until resolved.
   Do not infer successful deletion from a tombstone alone. Inspect underlying
   records and held shared evidence. If shared contributions cannot be verified
   for surviving owners, keep the deployment closed.
@@ -80,6 +80,42 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
   workers. Destroy temporary databases and files under the site's retention
   policy and retain receipts. Never discard the independent recovery source
   while it is needed for outstanding obligations.
+
+## Identity moves
+
+Keep `identity_moves.sql` beside `reconcile.sql`. Run only the latter. With
+matching schema 026, recovery can apply a direct merge or split followed by
+takedown of its target. The move receipt must identify every changed claim.
+The authoritative superseded claim must match the backup, and the target's
+initial ledger must reference both owners' claims and the affected events.
+The original raw evidence must still match. A split-created target is
+restored without a display name. Merges retire the source and transfer its
+accounts, repositories and counts. Splits preserve unrelated assignments.
+
+Recovery cancels collection work for both owners, revokes restored exports,
+hides moved actions and queues a fresh identity normalization generation.
+Before reopening, verify that old leases fail, the new owner remains hidden,
+the merged source is retired or the split source retains its other identities,
+and unrelated project contributions remain available. Check the pending
+generation and allow normalization only after operator approval. Review
+collection needs for an active split source before scheduling fresh work.
+
+Keep the deployment offline for chains, overlapping moves, account conflicts,
+ambiguous split aggregates, changed originals, missing evidence, failed or
+pending normalization, or a move to an active target. Use a newer verified
+recovery point. The procedure does not replay post-backup destructive batches.
+
+To rehearse, use the same private PostgreSQL 17 socket and test database as
+the [derived cleanup drill](#derived-cleanup-drill):
+
+```sh
+go test ./internal/store -count=1 -run '^TestIdentityMoveRestore$' -v
+```
+
+Each case dumps the database before the actual operation and again after
+takedown with a hold. The drill rejects a damaged receipt and missing claim
+history, interrupts replay, reconciles twice, then checks profile and project
+reads, worker claims, export revocation, request replay and normalization.
 
 ## Disposable drill
 
@@ -146,7 +182,7 @@ Restrict access to `privacy_raw_removals`: installation-scoped SHA-256
 fingerprints permit matching and may identify guessed values. Keep this
 history with the recovery authority. Never use a raw completion receipt as
 proof of audit expiration or backup destruction. A retained shared original
-blocks completion. Identity remapping and production fencing remain unvalidated.
+blocks completion. Production fencing remains unvalidated.
 
 ## Shared commit drill
 

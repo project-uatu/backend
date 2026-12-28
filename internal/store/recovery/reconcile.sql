@@ -70,16 +70,31 @@ BEGIN
                   WHERE c.takedown_at IS NOT NULL AND a.takedown_at IS NULL) THEN
         RAISE EXCEPTION 'privacy decision lacks matching state or audit';
     END IF;
-    -- Fail closed on identity drift. A UUID alone cannot disambiguate an
-    -- intervening split, merge, reassignment or newly created subject.
+END $$;
+
+\ir identity_moves.sql
+
+DO $$
+BEGIN
+    -- Reject every remaining difference, including a changed claim under
+    -- the same owner. Direct moves have already been proved and applied.
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_revisions r
                LEFT JOIN public.persons p ON p.id = r.person_id WHERE p.id IS NULL)
        OR EXISTS (SELECT 1 FROM public.persons c LEFT JOIN uatu_authority.persons a USING (id)
                   WHERE a.id IS NULL OR c.merged_into IS DISTINCT FROM a.merged_into)
-       OR EXISTS (SELECT identity_key_id, person_id FROM public.identity_assignments
-                  EXCEPT SELECT identity_key_id, person_id FROM uatu_authority.identity_assignments)
-       OR EXISTS (SELECT identity_key_id, person_id FROM uatu_authority.identity_assignments
-                  EXCEPT SELECT identity_key_id, person_id FROM public.identity_assignments) THEN
+       OR EXISTS (SELECT * FROM public.identity_assignments EXCEPT SELECT * FROM uatu_authority.identity_assignments)
+       OR EXISTS (SELECT * FROM uatu_authority.identity_assignments EXCEPT SELECT * FROM public.identity_assignments)
+       OR EXISTS (SELECT * FROM public.identity_operations WHERE kind IN ('merge','split')
+                  EXCEPT SELECT * FROM uatu_authority.identity_operations)
+       OR EXISTS (SELECT * FROM uatu_authority.identity_operations WHERE kind IN ('merge','split')
+                  EXCEPT SELECT * FROM public.identity_operations)
+       OR EXISTS (SELECT 1 FROM public.identity_assignments ia
+                  JOIN public.identity_keys k ON k.id = ia.identity_key_id
+                  JOIN uatu_authority.identity_keys a ON a.id = k.id WHERE k IS DISTINCT FROM a)
+       OR EXISTS (SELECT forge_instance_id,account_id,person_id FROM public.source_accounts
+                  EXCEPT SELECT forge_instance_id,account_id,person_id FROM uatu_authority.source_accounts)
+       OR EXISTS (SELECT forge_instance_id,account_id,person_id FROM uatu_authority.source_accounts
+                  EXCEPT SELECT forge_instance_id,account_id,person_id FROM public.source_accounts) THEN
         RAISE EXCEPTION 'identity mapping requires manual review';
     END IF;
     -- Do not replay destructive batches against a different recovery point.
@@ -257,18 +272,23 @@ UPDATE public.persons SET display_name = NULL
 WHERE id IN (SELECT person_id FROM public.privacy_redactions) AND display_name IS NOT NULL;
 CREATE TEMP TABLE suppressed ON COMMIT DROP AS
 SELECT person_id FROM public.privacy_states WHERE takedown_at IS NOT NULL;
+CREATE TEMP TABLE fenced_jobs ON COMMIT DROP AS
+SELECT person_id FROM suppressed
+UNION SELECT o.person_id FROM public.identity_operations o JOIN suppressed s ON o.target_person_id = s.person_id
+      WHERE o.kind IN ('merge','split');
 UPDATE public.sync_runs SET status = 'canceled', finished_at = now()
-WHERE person_id IN (SELECT person_id FROM suppressed) AND status IN ('queued','running');
+WHERE person_id IN (SELECT person_id FROM fenced_jobs) AND status IN ('queued','running');
 UPDATE public.jobs SET status = 'canceled', lease_owner = '', lease_expires_at = NULL,
     fencing_token = NULL, last_error = 'privacy recovery', updated_at = now()
-WHERE person_id IN (SELECT person_id FROM suppressed) AND status IN ('queued','running');
+WHERE person_id IN (SELECT person_id FROM fenced_jobs) AND status IN ('queued','running');
 -- Match takedown without deleting retained links. Shared records require
 -- separate review before publication; never erase the other owner's data.
 UPDATE public.normalized_events SET is_current = false
 WHERE is_current AND raw_event_id IN (
     SELECT n.raw_event_id FROM public.normalized_events n
     JOIN public.event_people ep ON ep.normalized_event_id = n.id
-    JOIN suppressed s ON s.person_id = ep.person_id);
+    JOIN suppressed s ON s.person_id = ep.person_id
+    UNION SELECT raw_event_id FROM moved_events);
 
 DO $$
 BEGIN
@@ -283,7 +303,14 @@ BEGIN
        OR EXISTS (SELECT 1 FROM public.privacy_exports)
        OR EXISTS (SELECT 1 FROM public.event_people ep JOIN suppressed USING (person_id)
                   JOIN public.normalized_events n ON n.id = ep.normalized_event_id WHERE n.is_current)
-       OR EXISTS (SELECT 1 FROM public.jobs JOIN suppressed USING (person_id) WHERE status IN ('queued','running'))
+       OR EXISTS (SELECT 1 FROM public.jobs JOIN fenced_jobs USING (person_id) WHERE status IN ('queued','running'))
+       OR EXISTS (SELECT 1 FROM public.sync_runs JOIN fenced_jobs USING (person_id) WHERE status IN ('queued','running'))
+       OR EXISTS (SELECT 1 FROM public.normalized_events n JOIN moved_events e USING (raw_event_id)
+                  WHERE n.is_current)
+       OR EXISTS (SELECT 1 FROM public.normalized_events n JOIN public.event_people ep ON ep.normalized_event_id = n.id
+                  JOIN public.privacy_ledger_claims c ON c.claim_id = ep.identity_claim_id
+                  JOIN public.identity_assignments ia ON ia.identity_key_id = c.identity_key_id
+                  JOIN suppressed s ON s.person_id = ia.person_id WHERE n.is_current)
        OR EXISTS (SELECT 1 FROM public.persons p JOIN public.privacy_redactions r ON p.id = r.person_id
                   WHERE p.display_name IS NOT NULL)
        OR EXISTS (SELECT 1 FROM uatu_authority.privacy_backup_inventory b JOIN recovery_input USING (backup_id)
