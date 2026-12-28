@@ -193,6 +193,36 @@ schedule before retrying. Policy replacement preserves holds. Changing a hold
 never resumes collection or restores a profile. Later ledger versions use the
 same person's version 1 claim and event references.
 
+**Private export procedure (migration 019).** Use the operator bearer credential
+on both requests. Verify the recipient and purpose before creating an export.
+
+1. `POST /v1/persons/{id}/exports` with `Content-Type: application/json` and
+   a fresh `Idempotency-Key`. Use non-personal audit references. Example:
+
+   ```json
+   {"purpose":"case-42","recipient":"privacy-team","format":"csv","from":"2026-01-01T00:00:00Z","to":"2026-02-01T00:00:00Z"}
+   ```
+
+   Choose `json` or `csv`. The interval includes `from`, excludes `to` and
+   spans at most 366 days. On `413`, narrow it. The limit is 10,000 rows
+   and 1 MiB. Each row counts distinct current events by UTC date, source
+   (forge provider) and event kind. Unknown labels become `other`. Multiple
+   roles on one event count once. No profiles, raw identities, payloads,
+   project names, titles or links are exported.
+2. Use `data.export_id` from the receipt to
+   `POST /v1/persons/{id}/exports/{export_id}/downloads` with an empty body
+   and a different `Idempotency-Key`. Verify the downloaded file's SHA-256
+   against `data.sha256`. Deliver it only through an approved private channel.
+   The recipient reference is audit metadata; it grants no API access.
+3. Retry each request with its original key. Creation replay returns the
+   original receipt. Download replay checks availability again. Downloads
+   return `404` after 24 hours or takedown. Takedown removes stored files;
+   each new export also removes up to 100 expired files. On idle installations,
+   expired bytes can remain in PostgreSQL until cleanup. Schedule
+   `DELETE FROM privacy_exports WHERE expires_at <= now()` as database
+   maintenance if needed. Audit records remain. Restrict downloaded copies
+   separately and remove them when their approved purpose ends.
+
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
 fails, remaining connections are closed, active handlers are awaited, and the
