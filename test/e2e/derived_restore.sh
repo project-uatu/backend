@@ -62,6 +62,16 @@ for attempt in 1 2; do
                             WHERE evidence IS NOT NULL OR created_at IS NOT NULL OR idempotency_key IS NOT NULL)") == t ]]
         continue
     fi
+    if [[ $stage == partial ]]; then
+        [[ $(sql -c "SELECT count(*) = 1 AND bool_and(r = a AND r.external_id = 'shared')
+            AND (SELECT count(*) FROM privacy_raw_removals WHERE category = 'event') = 2
+            AND NOT EXISTS (SELECT 1 FROM privacy_raw_batches WHERE complete)
+            AND (SELECT count(*) FROM identity_assignments) = 2
+            AND EXISTS (SELECT 1 FROM privacy_states WHERE legal_hold_until > now())
+            AND NOT EXISTS (SELECT 1 FROM normalized_events WHERE is_current)
+            FROM raw_events r FULL JOIN uatu_authority.raw_events a USING (id)") == t ]]
+        continue
+    fi
     if [[ $stage == raw ]]; then
         [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_raw_batches WHERE complete)
             AND NOT EXISTS (SELECT 1 FROM raw_events)
@@ -91,7 +101,7 @@ elif [[ $stage == audit || $stage == mixed ]]; then
         actor = 'fixture', request_id = 'fixture', evidence = '{\"reason\":\"restored\"}', created_at = now()
         WHERE kind = 'redact'"
     expected='audit retention differs or erased evidence remains'
-elif [[ $stage == raw ]]; then
+elif [[ $stage == raw || $stage == partial ]]; then
     # Simulate corruption under a different UUID with the same source ID.
     fault="ALTER TABLE raw_events DISABLE TRIGGER suppress_raw_event;
         INSERT INTO raw_events (id,forge_instance_id,external_id,kind,payload,payload_schema_version)
