@@ -188,11 +188,6 @@ func (s *Store) CreateOnboardedPerson(ctx context.Context, forge ForgeInstance, 
 		if err := claimAPIIdentity(ctx, tx, profile.Provider, forge.ID, person.ID, submitted.kind, submitted.value); err != nil {
 			return Person{}, CollectionJob{}, err
 		}
-		if err := queueIdentityRenormalization(ctx, tx, profile.Provider, forge.ID, APIIdentity{
-			Kind: submitted.kind, Value: submitted.value,
-		}); err != nil {
-			return Person{}, CollectionJob{}, err
-		}
 	}
 	job, err = insertOnboardingJob(ctx, tx, profile.Key, forge.ID, person.ID, login)
 	if err != nil {
@@ -303,6 +298,7 @@ func claimAPIIdentity(ctx context.Context, tx pgx.Tx, provider string, forgeID, 
 	switch {
 	case err == nil:
 		if assignedPersonID == personID {
+			// Replaying an assignment must not reset an active normalization lease.
 			return nil
 		}
 		return fmt.Errorf("%w: identifier is already assigned", ErrIdentityConflict)
@@ -322,7 +318,7 @@ func claimAPIIdentity(ctx context.Context, tx pgx.Tx, provider string, forgeID, 
 		VALUES ($1, $2, $3, 'accepted')`, keyID, personID, claimID); err != nil {
 		return fmt.Errorf("assign API identity: %w", err)
 	}
-	return nil
+	return queueIdentityRenormalization(ctx, tx, provider, forgeID, APIIdentity{Kind: kind, Value: value})
 }
 
 // UpdatePersonIdentifiers applies audited additions and removals and queues
@@ -368,9 +364,6 @@ func (s *Store) UpdatePersonIdentifiersForForge(ctx context.Context, personID uu
 			return errors.New("API identifiers may only be logins or emails")
 		}
 		if err := claimAPIIdentity(ctx, tx, profile.Provider, forgeID, personID, item.Kind, item.Value); err != nil {
-			return err
-		}
-		if err := queueIdentityRenormalization(ctx, tx, profile.Provider, forgeID, item); err != nil {
 			return err
 		}
 		if item.Kind == identity.KindLogin {

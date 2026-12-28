@@ -1047,6 +1047,7 @@ func TestHandler_createPersonRejectionLeavesNoState(t *testing.T) {
 	}{
 		{name: "invalid login", body: `{"login":"jane.doe"}`, wantStatus: http.StatusBadRequest},
 		{name: "invalid email", body: `{"login":"octocat","emails":["not-an-email"]}`, wantStatus: http.StatusBadRequest},
+		{name: "duplicate normalized email", body: `{"login":"octocat","emails":["dev@example.com","dev@EXAMPLE.COM"]}`, wantStatus: http.StatusBadRequest},
 		{name: "unknown forge", body: `{"forge":"git.example.com","login":"octocat"}`, wantStatus: http.StatusBadRequest},
 		{name: "identity conflict", body: `{"login":"octocat"}`, createErr: store.ErrIdentityConflict, wantStatus: http.StatusConflict, wantCreateCalls: 1},
 	}

@@ -36,6 +36,12 @@ Collection pages are committed atomically. Actor identities are validated with
 the source forge's normalization rules before persistence; malformed actors and
 non-email actors scoped to another forge reject the page, while email actor keys
 remain global.
+
+Email matching trims surrounding whitespace, lowercases the domain and
+preserves the local part. Repeating an assignment for the same person leaves
+active normalization work intact. An address assigned to someone else returns
+`409` across all forges.
+
 A collection job stops being claimed once it reaches its attempt limit, ten by
 default, and is marked failed. A GitHub repository that returns `404` is
 recorded as a coverage gap and the scan continues.

@@ -34,6 +34,16 @@ func TestResolveAttribution(t *testing.T) {
 		wantActors int
 	}{
 		{
+			name:     "repeated trailers and primary address count once",
+			email:    "dev@EXAMPLE.com",
+			message:  "message\n\nCo-authored-by: Jane <dev@example.com>\nCo-authored-by: Jane <dev@EXAMPLE.COM>",
+			wantRole: "author", wantBasis: "assigned_email", wantActors: 1,
+		},
+		{
+			name:  "local part remains case sensitive",
+			email: "Dev@example.com",
+		},
+		{
 			name:      "linked primary account",
 			accountID: "42", email: "other@example.com",
 			wantRole: "author", wantBasis: "account_id", wantActors: 1,

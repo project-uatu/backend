@@ -262,6 +262,29 @@ func TestStore_APIOnboardingRetainsTargetLoginAndIndexesActorIdentities(t *testi
 		       OR (kind = 'email' AND normalized_value = 'octo@example.com'))`); got != 2 {
 		t.Errorf("indexed normalized actor identities = %d, want login and email entries", got)
 	}
+	active, found, err := s.ClaimNormalizationJob(ctx, "normalizer", 1, time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim normalization = %t, %v", found, err)
+	}
+	email := []APIIdentity{{Kind: identity.KindEmail, Value: "octo@EXAMPLE.COM"}}
+	if err := s.UpdatePersonIdentifiers(ctx, person.ID, job.ForgeInstanceID, email, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenewNormalizationLease(ctx, active, time.Minute); err != nil {
+		t.Fatalf("replaying an assigned email invalidated the normalization lease: %v", err)
+	}
+	if got := countRows(t, s, `SELECT count(*) FROM identity_claims c
+		JOIN identity_keys k ON k.id = c.identity_key_id WHERE k.kind = 'email'`); got != 1 {
+		t.Errorf("email claims = %d, want 1", got)
+	}
+	gitlab, _, err := s.ForgeForHost(ctx, "gitlab.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = s.CreateOnboardedPerson(ctx, gitlab, "", "other", []string{"octo@example.com"})
+	if !errors.Is(err, ErrIdentityConflict) {
+		t.Errorf("cross-forge email claim = %v, want conflict", err)
+	}
 }
 
 func TestStore_ResolveAccountConflictRollsBackCollectionPage(t *testing.T) {
