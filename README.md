@@ -456,7 +456,8 @@ PostgreSQL regenerates the database instance ID on a full logical restore.
 `serve` and `collect` check `privacy_runtime_status` at startup and on each
 pool checkout, adding one database query per checkout. A restored copy stays
 offline until [reconciliation and operator approval](docs/restore.md#operator-approval)
-on a new instance. Repeating `migrate` does not approve a schema 027 restore.
+on a new instance. Approval rechecks suppression and erasure on the final
+copy. Repeating `migrate` does not approve a schema 027 restore.
 Grant the application role `SELECT` on the status view. Reserve ownership
 and recovery writes for the migration and recovery roles. Keep external
 fencing for all restores, especially physical copies, earlier schemas and
