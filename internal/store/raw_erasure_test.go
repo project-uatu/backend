@@ -91,14 +91,23 @@ func eraseRawTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version i
 	if err != nil {
 		return "", fmt.Errorf("read raw page: %w", err)
 	}
+	var versions []minimalCommit
 	for _, id := range ids {
 		ok, err := rawOwnersDue(ctx, tx, id)
 		if err != nil {
 			return "", err
 		}
-		if !ok {
+		if ok {
+			continue
+		}
+		keep, err := sharedCommitVersions(ctx, tx, id, op.PersonID)
+		if err != nil {
+			return "", err
+		}
+		if len(keep) == 0 {
 			return "review_required", nil
 		}
+		versions = append(versions, keep...)
 	}
 	// Record removals and their parent batch atomically. A separate empty
 	// pass proves exhaustion, including after an interrupted full page.
@@ -139,6 +148,11 @@ func eraseRawTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version i
 			FROM removed s JOIN identity_keys k ON k.forge_instance_id = s.forge_instance_id
 			    AND k.kind = 'account_id' AND k.normalized_value = s.account_id`, op.PersonID, accounts, op.ID)
 	} else if len(ids) > 0 {
+		for _, version := range versions {
+			if err := version.save(ctx, tx); err != nil {
+				return "", err
+			}
+		}
 		_, err = tx.Exec(ctx, `
 			WITH removed AS (DELETE FROM raw_events WHERE id = ANY($1) RETURNING *)
 			INSERT INTO privacy_raw_removals
@@ -166,7 +180,17 @@ func rawOwnersDue(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
 		return false, err
 	}
 	if len(raw.Actors) == 0 {
-		return false, nil
+		var due bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM privacy_commit_versions v
+			    JOIN privacy_derived_events d USING (raw_event_id,person_id)
+			    JOIN privacy_raw_deadlines p USING (person_id)
+			    WHERE v.raw_event_id = $1 AND d.exclusive_owner AND p.outcome = 'due'
+			      AND NOT EXISTS (SELECT 1 FROM normalized_events WHERE raw_event_id = $1))`, id).Scan(&due)
+		if err != nil {
+			return false, fmt.Errorf("verify minimal commit deadline: %w", err)
+		}
+		return due, nil
 	}
 	var provider string
 	if err := tx.QueryRow(ctx, `SELECT provider FROM forge_instances WHERE id = $1`, raw.ForgeInstanceID).Scan(&provider); err != nil {

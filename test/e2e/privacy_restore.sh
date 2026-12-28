@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${UATU_DRILL_SOCKET:?set UATU_DRILL_SOCKET to the isolated PostgreSQL socket directory}"
-: "${UATU_DRILL_BINARY:?set UATU_DRILL_BINARY to the uatu binary with migration 022 through 025}"
+: "${UATU_DRILL_BINARY:?set UATU_DRILL_BINARY to the uatu binary with migration 022 through 026}"
 [[ $UATU_DRILL_SOCKET == /* && $UATU_DRILL_SOCKET != *[?\&]* ]]
 export PGHOST="$UATU_DRILL_SOCKET" PGUSER="${PGUSER:-postgres}" PGDATABASE=postgres
 unset PGSERVICE PGHOSTADDR

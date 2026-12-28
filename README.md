@@ -180,7 +180,7 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure supports matching schema versions 022 through 025 and requires independent
+procedure supports matching schema versions 022 through 026 and requires independent
 evidence of the final revision.
 This migration enables no automatic deletion.
 
@@ -252,9 +252,8 @@ Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
 Only the test binary can erase originals, source accounts and identity keys.
 Collection skips events matching an erased source ID or normalized actor,
 including matches on another contributor's scan. Suppression fingerprints
-are restricted personal data. Shared originals stay intact until all recorded
-owners have completed derived cleanup and reached their raw deadlines without
-a hold. Unresolved cases require review.
+are restricted personal data. Holds protect shared originals. Unresolved
+cases require review.
 
 Migration 025 adds an [audit retention drill](docs/restore.md#audit-retention-drill).
 After derived cleanup, the raw deadline (default 90 days from takedown)
@@ -265,6 +264,14 @@ operator and request fingerprints and the audit timestamp. Restricted replay
 tombstones preserve the original safe response and prevent key reuse.
 Production cleanup remains disabled. Allow time during migration for a
 unique index build on `identity_operations`.
+
+Migration 026 adds a [shared commit drill](docs/restore.md#shared-commit-drill).
+At the raw deadline, an unambiguously attributed shared commit can be
+replaced with a separate minimal version for each active contributor. Their
+timeline retains the source, time and role. Project names, URLs, commit
+hashes, titles and actor keys are omitted, so these entries do not appear
+in project listings. The drill erases the original in the same transaction.
+Other shared event types with active contributors still require review.
 
 **Private export procedure (migration 019).** Use the operator bearer credential
 on both requests. Verify the recipient and purpose before creating an export.

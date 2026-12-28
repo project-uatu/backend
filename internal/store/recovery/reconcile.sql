@@ -33,7 +33,7 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25)
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25, 26)
        OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
@@ -134,7 +134,7 @@ BEGIN
             RAISE EXCEPTION 'raw erasure differs or erased records remain';
         END IF;
     END IF;
-    IF (SELECT max(version) FROM public.schema_migrations) = 25 THEN
+    IF (SELECT max(version) FROM public.schema_migrations) >= 25 THEN
         -- Compare every retained replay binding, including non-privacy
         -- identity operations which are never imported by this script.
         IF EXISTS (SELECT * FROM public.privacy_audit_batches EXCEPT SELECT * FROM uatu_authority.privacy_audit_batches)
@@ -160,6 +160,44 @@ BEGIN
                                       WHERE d.audit_id = o.id AND d.stage =
                                           CASE WHEN o.created_at IS NULL THEN 'expire' ELSE 'minimize' END)) THEN
             RAISE EXCEPTION 'audit retention differs or erased evidence remains';
+        END IF;
+    END IF;
+    IF (SELECT max(version) FROM public.schema_migrations) = 26 THEN
+        -- A replacement may itself have passed derived or raw retention.
+        -- Compare its remaining evidence and reject any reintroduced fields.
+        IF EXISTS (SELECT * FROM public.privacy_commit_versions EXCEPT SELECT * FROM uatu_authority.privacy_commit_versions)
+           OR EXISTS (SELECT * FROM uatu_authority.privacy_commit_versions EXCEPT SELECT * FROM public.privacy_commit_versions)
+           OR EXISTS (
+               SELECT 1 FROM public.privacy_commit_versions v
+               LEFT JOIN public.raw_events r ON r.id = v.raw_event_id
+               LEFT JOIN uatu_authority.raw_events a ON a.id = v.raw_event_id
+               LEFT JOIN public.privacy_raw_removals x ON x.category = 'event' AND x.record_id = v.raw_event_id
+               LEFT JOIN public.privacy_derived_events d USING (raw_event_id,person_id)
+               WHERE r IS DISTINCT FROM a OR (r.id IS NULL) <> (x.record_id IS NOT NULL)
+                  OR r.kind <> 'minimal_commit' OR r.payload <> '{}' OR r.actor_keys <> '[]'
+                  OR r.external_id <> 'minimal:' || v.raw_event_id::text OR r.payload_schema_version <> 1
+                  OR r.source_key NOT IN ('github_commits','gitlab_commits','forgejo_commits')
+                  OR EXISTS (SELECT 1 FROM public.raw_event_actor_keys WHERE raw_event_id = v.raw_event_id)
+                  OR EXISTS (SELECT 1 FROM public.normalization_jobs WHERE raw_event_id = v.raw_event_id)
+                  OR (SELECT count(*) FROM public.normalized_events WHERE raw_event_id = v.raw_event_id)
+                     <> CASE WHEN d.exclusive_owner THEN 0 ELSE 1 END)
+           OR EXISTS (
+               SELECT 1 FROM public.privacy_commit_versions v
+               JOIN public.normalized_events n USING (raw_event_id)
+               LEFT JOIN uatu_authority.normalized_events a ON a.id = n.id
+               LEFT JOIN uatu_authority.privacy_states ps ON ps.person_id = v.person_id
+               WHERE (to_jsonb(n) - 'is_current') IS DISTINCT FROM (to_jsonb(a) - 'is_current')
+                  OR (n.is_current <> a.is_current AND (ps.takedown_at IS NULL OR a.is_current))
+                  OR n.kind <> 'commit_authored' OR n.action_key <> 'authored'
+                  OR n.title <> '' OR n.project <> '' OR n.url <> ''
+                  OR (SELECT count(*) FROM public.event_people WHERE normalized_event_id = n.id) <> 1
+                  OR NOT EXISTS (
+                      SELECT 1 FROM public.event_people ep JOIN uatu_authority.event_people original
+                          ON original.normalized_event_id = ep.normalized_event_id AND original = ep
+                      JOIN public.identity_assignments ia ON ia.claim_id = ep.identity_claim_id AND ia.person_id = ep.person_id
+                      WHERE ep.normalized_event_id = n.id AND ep.person_id = v.person_id
+                        AND ep.occurred_at = n.occurred_at AND ep.role IN ('author','co_author'))) THEN
+            RAISE EXCEPTION 'shared commit differs or contains restricted evidence';
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)

@@ -37,6 +37,15 @@ reconcile() {
 }
 for attempt in 1 2; do
     reconcile
+    if [[ $stage == shared ]]; then
+        [[ $(sql -c "SELECT count(*) = 1 FROM privacy_commit_versions v
+            JOIN raw_events r ON r.id = v.raw_event_id
+            JOIN normalized_events n ON n.raw_event_id = v.raw_event_id
+            JOIN event_people ep ON ep.normalized_event_id = n.id AND ep.person_id = v.person_id
+            WHERE n.is_current AND ep.role = 'co_author' AND n.project = '' AND n.url = ''
+              AND r.actor_keys = '[]' AND r.payload = '{}' AND (SELECT count(*) FROM raw_events) = 1") == t ]]
+        continue
+    fi
     if [[ $stage == audit ]]; then
         [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_audit_batches WHERE stage = 'expire')
             AND NOT EXISTS (SELECT 1 FROM privacy_held_names)
@@ -59,6 +68,16 @@ for attempt in 1 2; do
         AND NOT EXISTS (SELECT 1 FROM normalized_events)
         AND NOT EXISTS (SELECT 1 FROM jobs)") == t ]]
 done
+if [[ $stage == shared ]]; then
+    sql -c "UPDATE normalized_events SET title = 'resurrected'"
+    if reconcile >"$work/log" 2>&1; then
+        echo 'unexpectedly accepted restored commit metadata' >&2
+        exit 1
+    fi
+    grep -Fq 'shared commit differs or contains restricted evidence' "$work/log"
+    echo 'Shared commit restore drill passed'
+    exit 0
+fi
 if [[ $stage == audit ]]; then
     sql -c "UPDATE identity_operations SET key_fingerprint = NULL, idempotency_key = 'restored',
         actor = 'fixture', request_id = 'fixture', evidence = '{\"reason\":\"restored\"}', created_at = now()
