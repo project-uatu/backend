@@ -48,36 +48,6 @@ paths:
           $ref: ./v1.yaml#/components/responses/Error
         default:
           $ref: ./v1.yaml#/components/responses/Error
-  /v1/persons/{id}/redactions:
-    post:
-      operationId: redactPrivacyCopies
-      summary: Remove the stored display name and revoke private exports
-      description: |
-        Clear the display name from the profile and derived previews, revoke
-        all outstanding artifacts and block replay downloads atomically.
-        Preserve restricted originals under hold. No source payload edits.
-      parameters:
-        - $ref: ./v1.yaml#/components/parameters/personID
-        - $ref: "#/components/parameters/key"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [reason]
-              properties:
-                reason: { $ref: "#/components/schemas/Reason" }
-      responses:
-        "201":
-          $ref: "#/components/responses/Redaction"
-        "200":
-          $ref: "#/components/responses/Redaction"
-        "409":
-          $ref: ./v1.yaml#/components/responses/Error
-        default:
-          $ref: ./v1.yaml#/components/responses/Error
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer }
@@ -110,18 +80,3 @@ components:
                 properties:
                   operation_id: { type: string, format: uuid }
                   outcome: { type: string, enum: [held, early, more, derived_complete, raw_complete, complete, review_required] }
-    Redaction:
-      description: Safe result without prior field values
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [data]
-            properties:
-              data:
-                type: object
-                additionalProperties: false
-                required: [operation_id, revoked_exports]
-                properties:
-                  operation_id: { type: string, format: uuid }
-                  revoked_exports: { type: integer, minimum: 0 }

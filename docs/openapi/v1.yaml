@@ -92,6 +92,44 @@ paths:
           $ref: "#/components/responses/Error"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/redactions:
+    post:
+      operationId: redactPrivacyCopies
+      summary: Clear the display name and revoke private exports
+      description: |
+        Remove the name from the profile and derived previews, revoke outstanding
+        exports and block replay downloads atomically. Preserve held originals
+        and raw payloads. Replays return the original count without affecting
+        exports created later. A redaction does not stop collection.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Nonblank case reference of at most 500 bytes }
+      responses:
+        "201":
+          $ref: "#/components/responses/Redaction"
+        "200":
+          $ref: "#/components/responses/Redaction"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/retention:
     parameters:
       - $ref: "#/components/parameters/personID"
@@ -888,6 +926,21 @@ components:
         maximum: 500
         default: 100
   responses:
+    Redaction:
+      description: Safe result without prior field values
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, revoked_exports]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  revoked_exports: { type: integer, minimum: 0 }
     Artifact:
       description: Private export metadata
       content:

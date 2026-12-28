@@ -223,6 +223,23 @@ on both requests. Verify the recipient and purpose before creating an export.
    maintenance if needed. Audit records remain. Restrict downloaded copies
    separately and remove them when their approved purpose ends.
 
+**Redaction (migration 020).** Send an authenticated
+`POST /v1/persons/{id}/redactions` with a new `Idempotency-Key` and a JSON
+body such as `{"reason":"case-42"}`. Use a non-personal case reference in
+the audit record. Check `data.operation_id` and `data.revoked_exports`.
+The operation clears the display name from the profile, directory, jobs and
+project previews and removes stored exports for that person. Retries return
+the original result without removing newer exports. Previously downloaded
+copies require separate handling. Collection continues unless taken down.
+Raw payloads, identity assignments and source logins are unchanged.
+
+Under an active legal hold, the original name is retained separately in
+`privacy_held_names`. Restrict database access to this table and its backups.
+Hold release alone does not erase this evidence; staged deletion is pending.
+Use `privacy_revisions` for the combined installation history of takedowns,
+retention changes and redactions. Reconcile redactions before reopening a
+restore, including those for people without a takedown.
+
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
 fails, remaining connections are closed, active handlers are awaited, and the
