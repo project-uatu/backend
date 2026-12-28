@@ -191,12 +191,17 @@ func (s *Store) ReplaceNormalizedActions(ctx context.Context, rawEventID uuid.UU
 		return err
 	}
 	var lockedEventID uuid.UUID
+	var suppressed bool
 	if err := tx.QueryRow(ctx,
-		"SELECT id FROM raw_events WHERE id = $1 FOR UPDATE", rawEventID).Scan(&lockedEventID); err != nil {
+		`SELECT id, EXISTS (SELECT 1 FROM privacy_derived_events WHERE raw_event_id = $1 AND exclusive_owner)
+		 FROM raw_events WHERE id = $1 FOR UPDATE`, rawEventID).Scan(&lockedEventID, &suppressed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("raw event %s: %w", rawEventID, ErrNotFound)
 		}
 		return fmt.Errorf("lock raw event: %w", err)
+	}
+	if suppressed {
+		return nil
 	}
 	var activeVersion int
 	err = tx.QueryRow(ctx, `

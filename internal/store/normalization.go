@@ -226,16 +226,22 @@ func (s *Store) CompleteNormalization(ctx context.Context, claim NormalizationCl
 		}
 	}
 	var lockedEventID uuid.UUID
+	var suppressed bool
 	err = tx.QueryRow(ctx, `
-		SELECT raw_event_id FROM normalization_jobs
+		SELECT raw_event_id, EXISTS (SELECT 1 FROM privacy_derived_events WHERE raw_event_id = $1 AND exclusive_owner)
+		FROM normalization_jobs
 		WHERE raw_event_id = $1 AND normalizer_version = $2
 		  AND status = 'running' AND fencing_token = $3 AND lease_expires_at > now()
-		FOR UPDATE`, claim.RawEventID, claim.NormalizerVersion, claim.Token).Scan(&lockedEventID)
+		FOR UPDATE`, claim.RawEventID, claim.NormalizerVersion, claim.Token).Scan(&lockedEventID, &suppressed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("complete normalization: %w", ErrLeaseLost)
 	}
 	if err != nil {
 		return fmt.Errorf("lock normalization job: %w", err)
+	}
+	if suppressed {
+		// Finish the lease and clear pending generations without recreating data.
+		actions = nil
 	}
 	previousLinks := make(map[string][]personLink)
 	rows, err := tx.Query(ctx, `

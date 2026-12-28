@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for schema 022, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022 or 023, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -85,7 +85,7 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 022. From the repository root:
+Build the Uatu version containing migration 022 or 023. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -101,3 +101,28 @@ rollback and repeated reconciliation. It checks retained raw evidence,
 suppression, lease cancellation and artifact removal. It does not test a real
 deletion worker, failover freshness, shared-record erasure, or deployment
 fencing. Those release checks remain outstanding.
+
+## Derived cleanup drill
+
+Schema 023 additionally checks that derived cleanup batches and event
+dispositions match exactly on both sides. It rejects a backup from before
+an erasure, or one that contains removed actions, links or collection state.
+Use a newer verified recovery point if this check fails. Never clear the
+dispositions to force a restore.
+
+Use the same private PostgreSQL 17 socket and the `postgres` database for
+both settings. This test creates a random test schema and a separate
+disposable restore database. All cleanup calls run only in the test binary.
+
+```sh
+export UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory
+export PGUSER=postgres
+export UATU_TEST_DATABASE_URL="postgres://postgres@/postgres?host=${UATU_DRILL_SOCKET}&sslmode=disable"
+go test ./internal/store -count=1 -run '^TestDerivedCleanup' -v
+```
+
+The test exercises a hold and release, partial cleanup, replay, normalization,
+and a real dump after derived cleanup. It reconciles twice, then injects a
+queued job to verify the candidate is rejected. Separate cases exercise
+shared evidence under hold, ambiguous attribution and transaction rollback.
+This does not validate raw erasure, production fencing or identity remapping.

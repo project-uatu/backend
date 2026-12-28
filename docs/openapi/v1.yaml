@@ -188,7 +188,7 @@ paths:
       description: |
         Takedown establishes version 1. Each change increments the version.
         Replays return the original result before checking the current version.
-        A stale version, completed stage, missing hold on release or conflicting
+        A stale version, policy replacement after cleanup starts, missing hold on release or conflicting
         key returns 409. Replacement preserves the hold and recalculates UTC
         deadlines from takedown. Holds suspend deletion only.
       parameters:

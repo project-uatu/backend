@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Called only by TestDerivedCleanupDrill while its isolated schema exists.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${UATU_DRILL_SOCKET:?use a disposable PostgreSQL cluster}"
+schema=$1
+[[ $schema =~ ^uatu_test_[0-9a-f]{32}$ && $UATU_DRILL_SOCKET == /* ]]
+unset PGSERVICE PGHOSTADDR
+export PGHOST="$UATU_DRILL_SOCKET" PGUSER="${PGUSER:-postgres}" PGDATABASE=postgres
+db="uatu_derived_${$}_${RANDOM}"
+createdb "$db"
+trap 'dropdb "$db"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"; dropdb "$db"' EXIT
+sql() { psql -X -qAt -v ON_ERROR_STOP=1 -d "$db" "$@"; }
+capture=$(sql -c 'SELECT clock_timestamp()')
+pg_dump -Fc --no-privileges --schema="$schema" -f "$work/clean.dump" postgres
+digest=$(shasum -a 256 "$work/clean.dump" | cut -d' ' -f1)
+load() { pg_restore --exit-on-error --no-owner --no-privileges -d "$db" "$work/clean.dump"; }
+load
+sql -c "ALTER SCHEMA $schema RENAME TO uatu_authority"
+backup=$(sql -c 'SELECT gen_random_uuid()')
+sql -v id="$backup" -v captured="$capture" -v digest="$digest" <<'SQL'
+SET search_path = uatu_authority;
+INSERT INTO privacy_backups (backup_id, chain_id, installation_id, revision, captured_at, sha256)
+SELECT :'id', :'id', installation_id, revision, :'captured', :'digest' FROM privacy_installation;
+SQL
+load
+sql -c "ALTER SCHEMA public RENAME TO empty_schema; ALTER SCHEMA $schema RENAME TO public"
+installation=$(sql -c 'SELECT installation_id FROM uatu_authority.privacy_installation')
+revision=$(sql -c 'SELECT revision FROM uatu_authority.privacy_installation')
+reconcile() {
+    sql -v installation_id="$installation" -v revision="$revision" -v backup_id="$backup" \
+        -v sha256="$digest" -f internal/store/recovery/reconcile.sql
+}
+for attempt in 1 2; do
+    reconcile
+    [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_derived_batches WHERE complete)
+        AND EXISTS (SELECT 1 FROM privacy_derived_events WHERE exclusive_owner)
+        AND EXISTS (SELECT 1 FROM raw_events)
+        AND NOT EXISTS (SELECT 1 FROM normalized_events)
+        AND NOT EXISTS (SELECT 1 FROM jobs)") == t ]]
+done
+# A candidate with a matching revision but resurrected collection state
+# must be rejected even if the original operation receipts are intact.
+sql -c "INSERT INTO jobs (id,person_id,forge_instance_id,source_key,status)
+        SELECT gen_random_uuid(), p.id, f.id, 'github_history', 'queued' FROM persons p CROSS JOIN forge_instances f"
+if reconcile >"$work/log" 2>&1; then
+    echo 'unexpectedly accepted resurrected data' >&2
+    exit 1
+fi
+grep -Fq 'derived cleanup differs or erased records remain' "$work/log"
+echo 'Pre-backup derived cleanup drill passed'

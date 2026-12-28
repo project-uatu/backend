@@ -122,6 +122,14 @@ func (s *Store) ChangePrivacyRetention(ctx context.Context, op IdentityOperation
 		}
 		switch {
 		case change.Policy != nil:
+			var started bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT 1 FROM privacy_derived_batches WHERE person_id = $1)`, op.PersonID).Scan(&started); err != nil {
+				return nil, fmt.Errorf("check derived cleanup progress: %w", err)
+			}
+			if started {
+				return nil, ErrIdentityConflict
+			}
 			current.Policy = *change.Policy
 		case change.HoldUntil != nil:
 			// Use the database clock after waiting for the identity lock.
