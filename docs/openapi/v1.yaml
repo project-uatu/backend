@@ -130,6 +130,45 @@ paths:
           $ref: "#/components/responses/Error"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/deletion-checks:
+    post:
+      operationId: checkPrivacyDeletion
+      summary: Audit a non-destructive retention deadline check
+      description: |
+        Requires a takedown. Uses the current policy version and database time.
+        The first stage is derived data, even if later deadlines have passed.
+        A due result indicates a reached deadline only. No outcome authorizes
+        deletion or advances a stage. Replay returns the original observation.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, expected_version]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Nonblank case reference of at most 500 bytes }
+                expected_version: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "201":
+          $ref: "#/components/responses/DeletionCheck"
+        "200":
+          $ref: "#/components/responses/DeletionCheck"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/retention:
     parameters:
       - $ref: "#/components/parameters/personID"
@@ -930,6 +969,24 @@ components:
         maximum: 500
         default: 100
   responses:
+    DeletionCheck:
+      description: Recorded deadline observation. Inconsistent or unsupported state requires review.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, version, checked_at, outcome]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  version: { type: integer, minimum: 1 }
+                  checked_at: { type: string, format: date-time }
+                  outcome: { type: string, enum: [held, early, due, review_required] }
+                  next_check_at: { type: string, format: date-time, description: Earliest retry for an early or held result }
     Redaction:
       description: Safe result without prior field values
       content:
