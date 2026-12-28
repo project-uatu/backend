@@ -235,7 +235,8 @@ scenario_bundled() {
   [[ "$(ready_count "$ns" uatu-api)" == 0 ]] || fail "API stayed ready after the schema was dropped"
   k -n "$ns" exec -i postgres-0 -- pg_restore -U uatu -d uatu --no-owner <"$tmp/backup.dump"
   [[ "$(psql_in "$ns" postgres "SELECT note FROM e2e_marker")" == kept ]] || fail "restore lost data"
-  wait_ready "$ns" uatu-api 2
+  [[ "$(psql_in "$ns" postgres "SELECT admitted FROM privacy_runtime_status")" == f ]] || fail "restore inherited approval"
+  [[ "$(ready_count "$ns" uatu-api)" == 0 ]] || fail "unverified restore became ready"
 }
 
 scenario_external() {

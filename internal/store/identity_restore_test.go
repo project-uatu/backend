@@ -95,7 +95,7 @@ func drillIdentityMove(t *testing.T, socket, kind string) {
 	if os.Getenv("PGUSER") == "" {
 		env = append(env, "PGUSER=postgres")
 	}
-	run := func(wantError, program string, args ...string) {
+	run := func(wantError, program string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Env = env
@@ -103,6 +103,7 @@ func drillIdentityMove(t *testing.T, socket, kind string) {
 		if (err != nil) != (wantError != "") || !strings.Contains(string(out), wantError) {
 			t.Fatalf("%s: %v, expected %q\n%s", program, err, wantError, out)
 		}
+		return strings.TrimSpace(string(out))
 	}
 	dir := t.TempDir()
 	dump := func(name string) string {
@@ -144,14 +145,18 @@ func drillIdentityMove(t *testing.T, socket, kind string) {
 		t.Fatal(err)
 	}
 	authority := dump("authority.dump")
-	run("", "createdb", db)
-	t.Cleanup(func() {
-		cmd := exec.CommandContext(context.Background(), "dropdb", "-h", socket, db)
-		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("drop drill database: %v\n%s", err, out)
-		}
-	})
+	create := func(name string) {
+		t.Helper()
+		run("", "createdb", name)
+		t.Cleanup(func() {
+			cmd := exec.CommandContext(context.Background(), "dropdb", "-h", socket, name)
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("drop drill database: %v\n%s", err, out)
+			}
+		})
+	}
+	create(db)
 	sql := func(query string) {
 		t.Helper()
 		run("", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", db, "-c", query)
@@ -188,13 +193,71 @@ func drillIdentityMove(t *testing.T, socket, kind string) {
 	     THEN RAISE EXCEPTION 'partial replay'; END IF; END $$;
 	     ALTER TABLE jobs DROP CONSTRAINT drill_interrupt`)
 	reconcile("")
+	first := run("", "psql", "-XAt", "-d", db, "-c", "SELECT verification_id FROM privacy_recovery_check WHERE NOT repeated")
 	reconcile("")
+	verification := run("", "psql", "-XAt", "-d", db, "-c", "SELECT verification_id FROM privacy_recovery_check WHERE repeated")
+	if first == "" || verification == "" || first == verification {
+		t.Fatal("missing distinct verification passes")
+	}
 	u, err := url.Parse(os.Getenv("UATU_TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.Path = "/" + db
-	restored, err := Open(ctx, Options{URL: u.String(), SSLMode: "disable", MaxConns: 4, ConnectTimeout: 5 * time.Second})
+	options := func() Options {
+		u.Path = "/" + db
+		return Options{URL: u.String(), SSLMode: "disable", MaxConns: 4, ConnectTimeout: 5 * time.Second}
+	}
+	fenced := func() {
+		t.Helper()
+		store, err := Open(ctx, options())
+		if store != nil {
+			store.Close()
+		}
+		if !errors.Is(err, ErrRecoveryFenced) {
+			t.Fatalf("expected recovery fence, got %v", err)
+		}
+	}
+	approve := func(id, instance, wantError string) {
+		t.Helper()
+		run(wantError, "psql", "-X", "-d", db, "-v", "installation_id="+installation, "-v", "revision=1",
+			"-v", "backup_id="+backup.String(), "-v", "sha256="+digest, "-v", "verification_id="+id,
+			"-v", "instance_id="+instance, "-v", "ticket_id="+uuid.NewString(), "-f", "recovery/approve.sql")
+	}
+	instanceQuery := "SELECT instance_id FROM privacy_database_instance"
+	staging := run("", "psql", "-XAt", "-d", db, "-c", instanceQuery)
+	fenced()
+	approve(verification, staging, "not eligible")
+	final := filepath.Join(dir, "verified.dump")
+	run("", "pg_dump", "-Fc", "--no-privileges", "--schema=public", "-f", final, db)
+	db += "_final"
+	create(db)
+	// Staging's renamed schema is a user-created public schema, so this
+	// archive includes CREATE SCHEMA public.
+	sql("DROP SCHEMA public")
+	load(final)
+	instance := run("", "psql", "-XAt", "-d", db, "-c", instanceQuery)
+	fenced()
+	if err := Migrate(ctx, options()); err != nil {
+		t.Fatal(err)
+	}
+	fenced()
+	approve(first, instance, "verification or authority mismatch")
+	approve(verification, staging, "verification or authority mismatch")
+	fenced()
+	approve(verification, instance, "")
+	approve(verification, instance, "verification or authority mismatch")
+	approved := filepath.Join(dir, "approved.dump")
+	run("", "pg_dump", "-Fc", "--no-privileges", "--schema=public", "-f", approved, db)
+	liveDB := db
+	db += "_copy"
+	create(db)
+	sql("DROP SCHEMA public")
+	load(approved)
+	fenced()
+	copyID := run("", "psql", "-XAt", "-d", db, "-c", instanceQuery)
+	approve(verification, copyID, "verification or authority mismatch")
+	db = liveDB
+	restored, err := Open(ctx, options())
 	if err != nil {
 		t.Fatal(err)
 	}

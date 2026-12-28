@@ -33,7 +33,7 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25, 26)
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25, 26, 27)
        OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
@@ -177,7 +177,7 @@ BEGIN
             RAISE EXCEPTION 'audit retention differs or erased evidence remains';
         END IF;
     END IF;
-    IF (SELECT max(version) FROM public.schema_migrations) = 26 THEN
+    IF (SELECT max(version) FROM public.schema_migrations) >= 26 THEN
         -- A replacement may itself have passed derived or raw retention.
         -- Compare its remaining evidence and reject any reintroduced fields.
         IF EXISTS (SELECT * FROM public.privacy_commit_versions EXCEPT SELECT * FROM uatu_authority.privacy_commit_versions)
@@ -318,6 +318,37 @@ BEGIN
         RAISE EXCEPTION 'recovery verification failed';
     END IF;
 END $$;
-SELECT installation_id, revision, backup_id, (SELECT count(*) FROM suppressed) AS suppressed_people,
-       clock_timestamp() AS verified_at FROM recovery_input;
+-- A new verification ID invalidates earlier approvals for this staging run.
+-- A second pass must have the same staging instance, inputs and result.
+CREATE TEMP TABLE recovery_result ON COMMIT DROP AS
+SELECT installation_id, revision, backup_id, sha256, (SELECT count(*) FROM suppressed) AS suppressed_people,
+       clock_timestamp() AS verified_at, NULL::uuid AS verification_id, false AS repeated FROM recovery_input;
+DO $$
+BEGIN
+    IF (SELECT max(version) FROM public.schema_migrations) = 27 THEN
+        IF EXISTS (SELECT 1 FROM uatu_authority.privacy_recovery_check)
+           OR EXISTS (SELECT * FROM public.privacy_recovery_approvals
+                      EXCEPT SELECT * FROM uatu_authority.privacy_recovery_approvals) THEN
+            RAISE EXCEPTION 'inconsistent recovery approval history';
+        END IF;
+        INSERT INTO public.privacy_recovery_approvals SELECT * FROM uatu_authority.privacy_recovery_approvals
+        ON CONFLICT (verification_id) DO NOTHING;
+        INSERT INTO public.privacy_recovery_check AS prior
+            (staging_id,verification_id,installation_id,revision,backup_id,sha256,suppressed_people,repeated,verified_at)
+        SELECT instance_id,gen_random_uuid(),installation_id,revision,backup_id,sha256,suppressed_people,false,verified_at
+        FROM recovery_result CROSS JOIN public.privacy_database_instance
+        ON CONFLICT (singleton) DO UPDATE SET
+            repeated = (prior.staging_id,prior.installation_id,prior.revision,prior.backup_id,prior.sha256,prior.suppressed_people)
+                     = (excluded.staging_id,excluded.installation_id,excluded.revision,excluded.backup_id,excluded.sha256,excluded.suppressed_people),
+            staging_id = excluded.staging_id, verification_id = excluded.verification_id,
+            installation_id = excluded.installation_id, revision = excluded.revision, backup_id = excluded.backup_id,
+            sha256 = excluded.sha256, suppressed_people = excluded.suppressed_people, verified_at = excluded.verified_at;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'missing staging instance';
+        END IF;
+        UPDATE recovery_result SET verification_id = c.verification_id, repeated = c.repeated
+        FROM public.privacy_recovery_check c;
+    END IF;
+END $$;
+SELECT installation_id, revision, backup_id, suppressed_people, verified_at, verification_id, repeated FROM recovery_result;
 COMMIT;

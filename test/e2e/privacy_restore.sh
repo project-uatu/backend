@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${UATU_DRILL_SOCKET:?set UATU_DRILL_SOCKET to the isolated PostgreSQL socket directory}"
-: "${UATU_DRILL_BINARY:?set UATU_DRILL_BINARY to the uatu binary with migration 022 through 026}"
+: "${UATU_DRILL_BINARY:?set UATU_DRILL_BINARY to the uatu binary with migration 027}"
 [[ $UATU_DRILL_SOCKET == /* && $UATU_DRILL_SOCKET != *[?\&]* ]]
 export PGHOST="$UATU_DRILL_SOCKET" PGUSER="${PGUSER:-postgres}" PGDATABASE=postgres
 unset PGSERVICE PGHOSTADDR
@@ -55,6 +55,18 @@ SELECT gen_random_uuid(), id, person_id, 'json', '[]' FROM identity_operations W
 SQL
 capture=$(sql -c 'SELECT clock_timestamp()')
 pg_dump -Fc --no-privileges -f "$work/candidate.dump" "$db"
+check_fenced() {
+    local mode
+    for mode in serve collect; do
+        if UATU_DATABASE_URL="postgres://${PGUSER}@/${db}?host=${PGHOST}&sslmode=disable" \
+            UATU_API_KEY=disposable-only-not-a-real-api-key UATU_ADDR=invalid \
+            UATU_USERS='' GITHUB_TOKEN=fixture "$UATU_DRILL_BINARY" "$mode" >"$work/fence" 2>&1; then
+            echo "unexpectedly admitted $mode" >&2
+            exit 1
+        fi
+        grep -Fq 'database is fenced' "$work/fence" || { cat "$work/fence" >&2; exit 1; }
+    done
+}
 digest=$(shasum -a 256 "$work/candidate.dump" | cut -d' ' -f1)
 backup=$(sql -c 'SELECT gen_random_uuid()')
 sql -v id="$backup" -v captured="$capture" -v digest="$digest" <<'SQL'
@@ -83,6 +95,7 @@ ALTER SCHEMA public RENAME TO uatu_authority;
 CREATE SCHEMA public;
 SQL
 pg_restore --exit-on-error --no-owner --no-privileges -d "$db" "$work/candidate.dump"
+check_fenced
 installation=$(sql -c 'SELECT installation_id FROM uatu_authority.privacy_installation')
 reconcile() {
     sql -v installation_id="$1" -v revision="$2" -v backup_id="$3" -v sha256="$4" \
@@ -110,12 +123,14 @@ reject 'missing or divergent' "$installation" 4 "$backup" "$digest"
 sql -c 'UPDATE uatu_authority.privacy_installation SET revision=3'
 sql -c "ALTER TABLE jobs ADD CONSTRAINT drill_interrupt CHECK (status <> 'canceled')"
 reject 'drill_interrupt' "$installation" 3 "$backup" "$digest"
+check_fenced
 [[ $(sql -c "SELECT (SELECT count(*) FROM privacy_exports) = 1
     AND (SELECT count(*) FROM privacy_states) = 1
     AND EXISTS (SELECT 1 FROM persons WHERE display_name='Private')") == t ]]
 sql -c 'ALTER TABLE jobs DROP CONSTRAINT drill_interrupt'
 for attempt in 1 2; do
     reconcile "$installation" 3 "$backup" "$digest"
+    check_fenced
     [[ $(sql -c "SELECT (SELECT revision FROM privacy_installation) = 3
         AND (SELECT count(*) FROM privacy_revisions) = 3
         AND EXISTS (SELECT 1 FROM privacy_states WHERE deletion_state='deleted')

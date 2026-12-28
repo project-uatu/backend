@@ -180,8 +180,8 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure supports matching schema versions 022 through 026 and requires independent
-evidence of the final revision. Schema 026 also supports [verified identity
+procedure supports matching schema versions 022 through 027 and requires independent
+evidence of the final revision. Schemas 026 and 027 support [verified identity
 moves](docs/restore.md#identity-moves) to a subsequently taken-down person.
 Ambiguous histories require a newer recovery point.
 This migration enables no automatic deletion.
@@ -450,6 +450,17 @@ and retries the job, so replace all collectors promptly when upgrading.
 once before starting or upgrading them; they refuse to start against a schema
 that lacks a migration they need. Concurrent `migrate` runs are serialized by a
 database lock.
+
+**Recovery fence (migration 027).** Upgrade only a trusted, live installation.
+PostgreSQL regenerates the database instance ID on a full logical restore.
+`serve` and `collect` check `privacy_runtime_status` at startup and on each
+pool checkout, adding one database query per checkout. A restored copy stays
+offline until [reconciliation and operator approval](docs/restore.md#operator-approval)
+on a new instance. Repeating `migrate` does not approve a schema 027 restore.
+Grant the application role `SELECT` on the status view. Reserve ownership
+and recovery writes for the migration and recovery roles. Keep external
+fencing for all restores, especially physical copies, earlier schemas and
+old replicas that cannot enforce this check.
 
 Run `docker run --rm ghcr.io/project-uatu/backend:latest help` to see the
 available commands.
