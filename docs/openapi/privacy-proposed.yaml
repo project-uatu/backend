@@ -1,0 +1,308 @@
+openapi: 3.1.0
+info:
+  title: Uatu private lifecycle operations
+  version: 1.0.0-draft
+  description: |
+    Proposed additions to v1 under ADR 0018. These routes are not yet served.
+    The authenticated operator supplies a unique key per person and operation.
+    Replays return the original safe result; changing the request or route
+    under the same key returns 409. Record actor, request ID, reason, evidence,
+    operation ID and time. Use non-personal case references in audit fields.
+    Takedown blocks ordinary access but leaves retention and deletion available.
+    Return safe error envelopes and Cache-Control: no-store on every response.
+servers:
+  - url: https://uatu.example
+security:
+  - bearerAuth: []
+paths:
+  /v1/persons/{id}/retention:
+    parameters:
+      - $ref: ./v1.yaml#/components/parameters/personID
+    get:
+      operationId: getPrivacyRetention
+      summary: Inspect the current policy, hold and deadlines after takedown
+      responses:
+        "200":
+          $ref: "#/components/responses/Schedule"
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+    post:
+      operationId: changePrivacyRetention
+      summary: Replace a retention policy, place a hold or release a hold
+      description: |
+        The original takedown establishes version 1. Supply its current version
+        to prevent concurrent edits from overwriting one another. Each successful
+        change increments the version. A stale version or a change to a completed
+        stage returns 409. Evaluate replay before checking the current version.
+        Policy replacement preserves the hold and recomputes UTC deadlines from
+        the original takedown. A hold suspends deletion only.
+      parameters:
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, expected_version]
+              properties:
+                reason: { $ref: "#/components/schemas/Reason" }
+                expected_version: { type: integer, minimum: 1 }
+                policy: { $ref: "#/components/schemas/Policy" }
+                hold_until: { type: string, format: date-time, description: Future UTC instant }
+                release_hold: { const: true }
+              oneOf:
+                - required: [policy]
+                - required: [hold_until]
+                - required: [release_hold]
+      responses:
+        "201":
+          $ref: "#/components/responses/Schedule"
+        "200":
+          $ref: "#/components/responses/Schedule"
+        "409":
+          $ref: ./v1.yaml#/components/responses/Error
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+  /v1/persons/{id}/deletions:
+    post:
+      operationId: advancePrivacyDeletion
+      summary: Run one bounded batch of an eligible deletion stage
+      description: |
+        Requires a takedown. Verify the version, deadlines and holds under lock.
+        Process derived data before raw evidence and audit expiration. Record a
+        no-op for a hold, an early request or a completed stage. A replay never
+        advances another batch. The operator scheduler uses a fresh key per batch.
+        Clients cannot override the clock, request a later stage or bypass a hold.
+      parameters:
+        - $ref: ./v1.yaml#/components/parameters/personID
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, expected_version]
+              properties:
+                reason: { $ref: "#/components/schemas/Reason" }
+                expected_version: { type: integer, minimum: 1 }
+      responses:
+        "201":
+          $ref: "#/components/responses/Deletion"
+        "200":
+          $ref: "#/components/responses/Deletion"
+        "409":
+          $ref: ./v1.yaml#/components/responses/Error
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+  /v1/persons/{id}/exports:
+    post:
+      operationId: createPrivacyExport
+      summary: Create a private export of recorded activity totals
+      description: |
+        Half-open interval of at most 366 days. Group by UTC day, source and
+        event kind. Count distinct current events for this person. Sort by these
+        keys. Reject more than 10,000 rows or 1 MiB encoded with 413; never
+        truncate. Exclude identity keys, email, payloads, names, titles and URLs.
+        Audit purpose, recipient reference and SHA-256 of the exact bytes.
+        Expire after 24 hours or revoke sooner at takedown or redaction.
+        Replay returns metadata without recreating or extending the artifact.
+      parameters:
+        - $ref: ./v1.yaml#/components/parameters/personID
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [purpose, recipient, format, from, to]
+              properties:
+                purpose: { $ref: "#/components/schemas/Reason" }
+                recipient: { type: string, pattern: '^[A-Za-z0-9_-]{1,100}$' }
+                format: { type: string, enum: [json, csv] }
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+      responses:
+        "201":
+          $ref: "#/components/responses/Artifact"
+        "200":
+          $ref: "#/components/responses/Artifact"
+        "409":
+          $ref: ./v1.yaml#/components/responses/Error
+        "413":
+          $ref: ./v1.yaml#/components/responses/Error
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+  /v1/persons/{id}/exports/{export_id}/downloads:
+    post:
+      operationId: downloadPrivacyExport
+      summary: Authorize and audit a download of an existing private artifact
+      description: |
+        Bind the request key to both path IDs. Recheck ownership, takedown,
+        revocation and expiry even on replay. Return 404 for unavailable
+        artifacts. Return the original bytes without regenerating them.
+      parameters:
+        - $ref: ./v1.yaml#/components/parameters/personID
+        - $ref: "#/components/parameters/key"
+        - name: export_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Recorded event totals in the requested format
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10000
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [date, source, kind, count]
+                  properties:
+                    date: { type: string, format: date }
+                    source: { type: string }
+                    kind: { type: string }
+                    count: { type: integer, minimum: 1 }
+            text/csv:
+              schema:
+                type: string
+                description: UTF-8 CSV with date, source, kind and count columns in that order.
+        "404":
+          $ref: ./v1.yaml#/components/responses/Error
+        "409":
+          $ref: ./v1.yaml#/components/responses/Error
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+  /v1/persons/{id}/redactions:
+    post:
+      operationId: redactPrivacyCopies
+      summary: Remove the stored display name and revoke private exports
+      description: |
+        Clear the display name from the profile and derived previews, revoke
+        all outstanding artifacts and block replay downloads atomically.
+        Preserve restricted originals under hold. No source payload edits.
+      parameters:
+        - $ref: ./v1.yaml#/components/parameters/personID
+        - $ref: "#/components/parameters/key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { $ref: "#/components/schemas/Reason" }
+      responses:
+        "201":
+          $ref: "#/components/responses/Redaction"
+        "200":
+          $ref: "#/components/responses/Redaction"
+        "409":
+          $ref: ./v1.yaml#/components/responses/Error
+        default:
+          $ref: ./v1.yaml#/components/responses/Error
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  parameters:
+    key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: One nonblank value of at most 200 bytes, unique per person.
+      schema: { type: string, minLength: 1, maxLength: 200 }
+  schemas:
+    Reason:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: Nonblank operator justification of at most 500 bytes.
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [derived_days, raw_days, audit_days, backup_days]
+      description: Whole UTC days. Derived must precede or equal raw, and raw must precede or equal audit.
+      properties:
+        derived_days: { type: integer, minimum: 1, maximum: 36500 }
+        raw_days: { type: integer, minimum: 1, maximum: 36500 }
+        audit_days: { type: integer, minimum: 1, maximum: 36500 }
+        backup_days: { type: integer, minimum: 1, maximum: 36500 }
+  responses:
+    Schedule:
+      description: Current schedule or recorded result of the policy or hold change
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, version, policy, takedown_at, derived_due, raw_due, audit_due]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  version: { type: integer, minimum: 1 }
+                  policy: { $ref: "#/components/schemas/Policy" }
+                  takedown_at: { type: string, format: date-time }
+                  hold_until: { type: string, format: date-time }
+                  derived_due: { type: string, format: date-time }
+                  raw_due: { type: string, format: date-time }
+                  audit_due: { type: string, format: date-time }
+    Deletion:
+      description: Safe outcome of one authenticated deletion attempt
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, outcome]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  outcome: { type: string, enum: [held, early, more, derived_complete, raw_complete, complete, review_required] }
+    Artifact:
+      description: Private export metadata
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, export_id, format, sha256, expires_at]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  export_id: { type: string, format: uuid }
+                  format: { type: string, enum: [json, csv] }
+                  sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  expires_at: { type: string, format: date-time }
+    Redaction:
+      description: Safe result without prior field values
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, revoked_exports]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  revoked_exports: { type: integer, minimum: 0 }
