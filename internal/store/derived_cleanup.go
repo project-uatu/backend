@@ -43,6 +43,8 @@ func derivedPage(ctx context.Context, tx pgx.Tx, person uuid.UUID, limit int) ([
 		    UNION
 		    SELECT n.raw_event_id FROM event_people ep JOIN normalized_events n ON n.id = ep.normalized_event_id
 		    WHERE ep.person_id = $1
+		    UNION
+		    SELECT raw_event_id FROM privacy_commit_versions WHERE person_id = $1
 		), page AS (
 		    SELECT raw_event_id FROM scope s
 		    WHERE NOT EXISTS (SELECT 1 FROM privacy_derived_events d
@@ -56,7 +58,8 @@ func derivedPage(ctx context.Context, tx pgx.Tx, person uuid.UUID, limit int) ([
 		                  WHERE e.raw_event_id = p.raw_event_id AND l.person_id <> $1) AS shared,
 		       count(a.raw_event_id), count(ia.person_id), count(*) FILTER (WHERE ia.person_id = $1),
 		       (SELECT CASE WHEN jsonb_typeof(r.actor_keys) = 'array' THEN jsonb_array_length(r.actor_keys) END
-		        FROM raw_events r WHERE r.id = p.raw_event_id)
+		        FROM raw_events r WHERE r.id = p.raw_event_id),
+		       (SELECT person_id FROM privacy_commit_versions WHERE raw_event_id = p.raw_event_id)
 		FROM page p
 		LEFT JOIN raw_event_actor_keys a ON a.raw_event_id = p.raw_event_id
 		LEFT JOIN identity_keys k ON k.kind = a.kind AND k.normalized_value = a.normalized_value
@@ -73,8 +76,16 @@ func derivedPage(ctx context.Context, tx pgx.Tx, person uuid.UUID, limit int) ([
 		var shared bool
 		var actors, assigned, owned int64
 		var recorded *int64
-		if err := rows.Scan(&item.id, &shared, &actors, &assigned, &owned, &recorded); err != nil {
+		var owner *uuid.UUID
+		if err := rows.Scan(&item.id, &shared, &actors, &assigned, &owned, &recorded, &owner); err != nil {
 			return nil, false, fmt.Errorf("read derived scope: %w", err)
+		}
+		if owner != nil {
+			if *owner != person || shared || actors != 0 || recorded == nil || *recorded != 0 {
+				return nil, true, nil
+			}
+			page = append(page, cleanupEvent{id: item.id, exclusive: true})
+			continue
 		}
 		if !shared && (actors == 0 || recorded == nil || *recorded != actors || assigned != actors || owned == 0) {
 			return nil, true, nil

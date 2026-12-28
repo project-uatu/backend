@@ -194,6 +194,7 @@ func (s *Store) ReplaceNormalizedActions(ctx context.Context, rawEventID uuid.UU
 	var suppressed bool
 	if err := tx.QueryRow(ctx,
 		`SELECT id, EXISTS (SELECT 1 FROM privacy_derived_events WHERE raw_event_id = $1 AND exclusive_owner)
+		         OR EXISTS (SELECT 1 FROM privacy_commit_versions WHERE raw_event_id = $1)
 		 FROM raw_events WHERE id = $1 FOR UPDATE`, rawEventID).Scan(&lockedEventID, &suppressed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("raw event %s: %w", rawEventID, ErrNotFound)
@@ -343,7 +344,9 @@ func (s *Store) ReplaceEventPeople(ctx context.Context, eventID uuid.UUID, peopl
 	var occurredAt time.Time
 	if err := tx.QueryRow(ctx, `
 		SELECT occurred_at FROM normalized_events
-		WHERE id = $1 AND is_current FOR UPDATE`, eventID).Scan(&occurredAt); err != nil {
+		WHERE id = $1 AND is_current AND NOT EXISTS (
+		    SELECT 1 FROM privacy_commit_versions v WHERE v.raw_event_id = normalized_events.raw_event_id)
+		FOR UPDATE`, eventID).Scan(&occurredAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("current normalized event %s: %w", eventID, ErrNotFound)
 		}

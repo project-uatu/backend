@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for matching schemas 022 through 025, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022 through 026, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -85,7 +85,7 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 022 through 025. From the repository root:
+Build the Uatu version containing migration 022 through 026. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -146,8 +146,34 @@ Restrict access to `privacy_raw_removals`: installation-scoped SHA-256
 fingerprints permit matching and may identify guessed values. Keep this
 history with the recovery authority. Never use a raw completion receipt as
 proof of audit expiration or backup destruction. A retained shared original
-blocks completion; producing a minimized replacement for active contributors,
-identity remapping and production fencing remain unvalidated.
+blocks completion. Identity remapping and production fencing remain unvalidated.
+
+## Shared commit drill
+
+With migration 026 and the same disposable PostgreSQL environment:
+
+```sh
+go test ./internal/store -count=1 -run '^TestSharedCommit' -v
+```
+
+Only the test binary creates replacements. The raw stage checks the stored
+actors against the index, active assignments and latest active generation.
+It requires one unambiguous author or co-author link per remaining person.
+Holds, other pending takedowns, conflicting history, unfinished normalization
+and unsupported event types block replacement. The existing all-owners-due
+path still handles shared originals when no contributor remains.
+
+Each new `minimal_commit` has a random ID, empty payload and actor list,
+and one timeline action linked to the remaining contributor. It preserves
+source, time and role while omitting repository and upstream identifiers.
+`privacy_commit_versions` links each version to the original removal receipt.
+Restrict this history like other recovery references. Normalization skips
+these records. Each contributor's later takedown covers their own version.
+
+The drill checks rollback, retries, holds, ambiguous attribution, timeline
+reads and subsequent erasure. It restores a minimal version twice and
+rejects reintroduced metadata. It repeats recovery after the remaining
+contributor's erasure. Keep the deployment offline on a mismatch.
 
 ## Audit retention drill
 

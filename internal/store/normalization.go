@@ -454,7 +454,9 @@ func (s *Store) QueueRenormalization(ctx context.Context, version int, after uui
 		return uuid.Nil, false, errors.New("renormalization requires a positive version and a batch limit from 1 to 1000")
 	}
 	rows, err := s.db.Query(ctx,
-		"SELECT id FROM raw_events WHERE id > $1 ORDER BY id LIMIT $2",
+		`SELECT id FROM raw_events WHERE id > $1 AND NOT EXISTS (
+		    SELECT 1 FROM privacy_commit_versions v WHERE v.raw_event_id = raw_events.id)
+		 ORDER BY id LIMIT $2`,
 		after, limit+1)
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("select raw events for renormalization: %w", err)
