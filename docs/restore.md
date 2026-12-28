@@ -1,0 +1,103 @@
+# Offline privacy reconciliation
+
+Use this procedure for schema 022, PostgreSQL 17, one Uatu installation in
+`public`, and a complete logical backup. It requires the
+[backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
+It does not implement staged erasure or establish that deletion is safe to enable.
+
+## Fence, identify and verify
+
+1. Stop API and worker replicas, schedulers and all other writers. Disable
+   automatic restarts. Block service credentials and traffic to the recovery
+   cluster. These are external controls: Uatu startup does not enforce the
+   fence. Maintain it through verification and explicit operator approval.
+2. Obtain an independently protected lossless source, such as a synchronous
+   standby verified to include all acknowledged commits. Record the final
+   `installation_id` and `revision` from `privacy_installation` on the fenced
+   authority. Verify replication and backup inventory freshness separately;
+   a matching revision alone cannot prove them. Keep this evidence outside
+   the candidate. If the final point cannot be established, stay offline.
+3. Verify the complete recovery chain, storage receipts, backup ID and
+   `available` status on the authority. Compare `shasum -a 256` of the candidate
+   with its registered digest **before** loading it. Never load an untrusted
+   dump. Reject expired or destroyed objects. Preserve any held originals.
+4. Capture a protected `pg_dump -Fc --no-privileges` of the fenced authority.
+   Treat this temporary copy as restricted backup material, inventory it
+   externally and securely dispose of it after verification. Do not use an
+   asynchronous archive to fill unknown gaps.
+
+## Reconcile in isolation
+
+Use a fresh disposable database owned by a dedicated recovery role. It must
+have no untrusted users or extensions. Set `PGDATABASE` to this empty database
+and use the normal secure PostgreSQL connection settings. Keep credentials
+out of command lines. The following commands assume the only application
+schema in each dump is `public`. Stop on every error.
+
+```sh
+set -eu
+pg_restore --exit-on-error --no-owner --no-privileges -d "$PGDATABASE" "$AUTHORITY_DUMP"
+psql -X -v ON_ERROR_STOP=1 -c 'ALTER SCHEMA public RENAME TO uatu_authority; CREATE SCHEMA public;'
+pg_restore --exit-on-error --no-owner --no-privileges -d "$PGDATABASE" "$CANDIDATE_DUMP"
+psql -X -v ON_ERROR_STOP=1 \
+  -v installation_id="$FINAL_INSTALLATION" -v revision="$FINAL_REVISION" \
+  -v backup_id="$BACKUP_ID" -v sha256="$VERIFIED_CANDIDATE_SHA256" \
+  -f internal/store/recovery/reconcile.sql
+```
+
+The script compares the current source and candidate, checks ledger continuity
+and audit references, imports missing decisions and projects the latest holds
+and suppression state under a transaction lock. Restored export bytes are
+discarded, including those with previously authorized downloads. Affected
+jobs and runs are canceled. Suppressed event links remain as historical
+evidence. Like takedown, this hides current actions on affected raw events,
+including shared ones. No raw payloads are rewritten.
+
+Save the verification row **and successful COMMIT** in the recovery ticket
+with operator, timestamps, source evidence and backup ID. Record failures
+as well. A rollback leaves the candidate unsafe. After interruption, confirm
+the source is still fenced, then rerun with identical inputs or restart in a
+fresh database. Never edit decisions or bypass checks to make a restore pass.
+
+## Before reopening
+
+- Require a successful second run and the same final revision and suppression
+  count. Verify current policies, held evidence, audit operations and inventory
+  against the authority. Inspect `privacy_deletion_schedule` without starting
+  deletion. No expired recovery point may be used.
+- A changed identity owner, missing subject, changed merge target or unsupported
+  post-backup erasure requires a new recovery point with the resolved mapping
+  or completed erasure. Keep both old and new owners offline until resolved.
+  Do not infer successful deletion from a tombstone alone. Inspect underlying
+  records and held shared evidence. If shared contributions cannot be verified
+  for surviving owners, keep the deployment closed.
+- Never serve the staging database. Export **only** the reconciled `public`
+  schema to a new fenced database. Reapply least-privilege grants, check
+  schema and sequence state, and test roster, profile, project and job reads,
+  download replay and normalization with isolated credentials. Check backups
+  and replication are operational again. Recheck the final authority revision.
+- Require recorded operator approval before switching traffic and restarting
+  workers. Destroy temporary databases and files under the site's retention
+  policy and retain receipts. Never discard the independent recovery source
+  while it is needed for outstanding obligations.
+
+## Disposable drill
+
+Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
+private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
+Build the Uatu version containing migration 022. From the repository root:
+
+```sh
+UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
+UATU_DRILL_BINARY=/absolute/path/to/uatu PGUSER=postgres \
+  bash test/e2e/privacy_restore.sh
+```
+
+The drill creates and removes a uniquely named database. It dumps a synthetic
+pre-existing deletion tombstone, advances the source with a takedown, hold
+and redaction, restores the old dump and tests stale authority, missing
+history, wrong digest, foreign installation, expiration, identity drift,
+rollback and repeated reconciliation. It checks retained raw evidence,
+suppression, lease cancellation and artifact removal. It does not test a real
+deletion worker, failover freshness, shared-record erasure, or deployment
+fencing. Those release checks remain outstanding.
