@@ -15,17 +15,16 @@ SELECT :'verification_id'::uuid AS verification_id, :'ticket_id'::uuid AS ticket
 DO $$
 BEGIN
     IF to_regnamespace('uatu_authority') IS NOT NULL
-       OR (SELECT max(version) <> 27 OR count(*) <> 27 FROM public.schema_migrations)
-       OR EXISTS (SELECT 1 FROM public.privacy_exports)
-       OR EXISTS (SELECT 1 FROM public.jobs j JOIN public.privacy_states p USING (person_id)
-                  WHERE p.takedown_at IS NOT NULL AND j.status IN ('queued','running'))
-       OR EXISTS (SELECT 1 FROM public.sync_runs s JOIN public.privacy_states p USING (person_id)
-                  WHERE p.takedown_at IS NOT NULL AND s.status IN ('queued','running'))
-       OR EXISTS (SELECT 1 FROM public.event_people ep JOIN public.privacy_states p USING (person_id)
-                  JOIN public.normalized_events n ON n.id = ep.normalized_event_id
-                  WHERE p.takedown_at IS NOT NULL AND n.is_current) THEN
+       OR (SELECT max(version) <> 27 OR count(*) <> 27 FROM public.schema_migrations) THEN
         RAISE EXCEPTION 'database is not eligible for approval';
     END IF;
+END $$;
+
+\ir suppression_scope.sql
+\ir verify_erasure.sql
+
+DO $$
+BEGIN
     INSERT INTO public.privacy_recovery_approvals
         (verification_id,installation_id,revision,backup_id,instance_id,ticket_id)
     SELECT c.verification_id,c.installation_id,c.revision,c.backup_id,d.instance_id,i.ticket_id

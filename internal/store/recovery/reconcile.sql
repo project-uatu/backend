@@ -103,19 +103,7 @@ BEGIN
         IF EXISTS (SELECT * FROM uatu_authority.privacy_derived_batches EXCEPT SELECT * FROM public.privacy_derived_batches)
            OR EXISTS (SELECT * FROM public.privacy_derived_batches EXCEPT SELECT * FROM uatu_authority.privacy_derived_batches)
            OR EXISTS (SELECT * FROM uatu_authority.privacy_derived_events EXCEPT SELECT * FROM public.privacy_derived_events)
-           OR EXISTS (SELECT * FROM public.privacy_derived_events EXCEPT SELECT * FROM uatu_authority.privacy_derived_events)
-           OR EXISTS (SELECT 1 FROM public.privacy_derived_events d
-                      JOIN public.normalized_events n USING (raw_event_id)
-                      LEFT JOIN public.event_people ep ON ep.normalized_event_id = n.id
-                      WHERE d.exclusive_owner OR ep.person_id = d.person_id)
-           OR EXISTS (SELECT 1 FROM public.privacy_derived_batches b WHERE b.complete AND (
-               EXISTS (SELECT 1 FROM public.event_people WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.contribution_counts WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.jobs WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.sync_runs WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.sync_coverage WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.checkpoints WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.known_repositories WHERE person_id = b.person_id))) THEN
+           OR EXISTS (SELECT * FROM public.privacy_derived_events EXCEPT SELECT * FROM uatu_authority.privacy_derived_events) THEN
             RAISE EXCEPTION 'derived cleanup differs or erased records remain';
         END IF;
     END IF;
@@ -123,29 +111,7 @@ BEGIN
         IF EXISTS (SELECT * FROM uatu_authority.privacy_raw_batches EXCEPT SELECT * FROM public.privacy_raw_batches)
            OR EXISTS (SELECT * FROM public.privacy_raw_batches EXCEPT SELECT * FROM uatu_authority.privacy_raw_batches)
            OR EXISTS (SELECT * FROM uatu_authority.privacy_raw_removals EXCEPT SELECT * FROM public.privacy_raw_removals)
-           OR EXISTS (SELECT * FROM public.privacy_raw_removals EXCEPT SELECT * FROM uatu_authority.privacy_raw_removals)
-           OR EXISTS (SELECT 1 FROM public.raw_events e JOIN public.privacy_raw_removals r
-                      ON r.category = 'event' AND (e.id = r.record_id OR
-                         public.privacy_fingerprint(e.forge_instance_id,'event',e.external_id) = r.fingerprint))
-           OR EXISTS (SELECT 1 FROM public.identity_keys k JOIN public.privacy_raw_removals r
-                      ON r.category = 'identity' AND (k.id = r.record_id OR
-                         public.privacy_fingerprint(k.forge_instance_id,k.kind,k.normalized_value) = r.fingerprint))
-           OR EXISTS (SELECT 1 FROM public.raw_event_actor_keys a JOIN public.privacy_raw_removals r
-                      ON r.category = 'identity' AND
-                         public.privacy_fingerprint(a.forge_instance_id,a.kind,a.normalized_value) = r.fingerprint)
-           OR EXISTS (SELECT 1 FROM public.source_accounts s JOIN public.privacy_raw_removals r
-                      ON r.category = 'account' AND
-                         public.privacy_fingerprint(s.forge_instance_id,'account_id',s.account_id) = r.fingerprint)
-           OR EXISTS (SELECT 1 FROM public.privacy_raw_batches b WHERE b.complete AND (
-               EXISTS (SELECT 1 FROM public.identity_claims WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.source_accounts WHERE person_id = b.person_id)
-               OR EXISTS (SELECT 1 FROM public.privacy_ledger_claims c JOIN public.privacy_ledger l USING (revision)
-                          WHERE l.person_id = b.person_id AND c.person_id = b.person_id
-                          AND NOT EXISTS (SELECT 1 FROM public.privacy_raw_removals r
-                                          WHERE r.category = 'identity' AND r.record_id = c.identity_key_id))
-               OR EXISTS (SELECT 1 FROM public.privacy_derived_events d WHERE d.person_id = b.person_id
-                          AND NOT EXISTS (SELECT 1 FROM public.privacy_raw_removals r
-                                          WHERE r.category = 'event' AND r.record_id = d.raw_event_id)))) THEN
+           OR EXISTS (SELECT * FROM public.privacy_raw_removals EXCEPT SELECT * FROM uatu_authority.privacy_raw_removals) THEN
             RAISE EXCEPTION 'raw erasure differs or erased records remain';
         END IF;
     END IF;
@@ -160,20 +126,7 @@ BEGIN
                          OR person_id IN (SELECT person_id FROM public.privacy_audit_batches)
                       EXCEPT SELECT * FROM uatu_authority.identity_operations)
            OR EXISTS (SELECT * FROM uatu_authority.identity_operations WHERE key_fingerprint IS NOT NULL
-                      EXCEPT SELECT * FROM public.identity_operations)
-           OR EXISTS (SELECT 1 FROM public.privacy_audit_batches b
-                      WHERE NOT EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
-                                        WHERE d.operation_id = b.operation_id AND d.audit_id = b.operation_id))
-           OR EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
-                      JOIN public.privacy_audit_batches b USING (operation_id)
-                      JOIN public.identity_operations o ON o.id = d.audit_id
-                      WHERE o.person_id <> b.person_id OR o.key_fingerprint IS NULL
-                         OR (d.stage = 'expire' AND o.created_at IS NOT NULL)
-                         OR EXISTS (SELECT 1 FROM uatu_authority.privacy_held_names h WHERE h.operation_id = o.id))
-           OR EXISTS (SELECT 1 FROM public.identity_operations o WHERE o.key_fingerprint IS NOT NULL
-                      AND NOT EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
-                                      WHERE d.audit_id = o.id AND d.stage =
-                                          CASE WHEN o.created_at IS NULL THEN 'expire' ELSE 'minimize' END)) THEN
+                      EXCEPT SELECT * FROM public.identity_operations) THEN
             RAISE EXCEPTION 'audit retention differs or erased evidence remains';
         END IF;
     END IF;
@@ -186,16 +139,7 @@ BEGIN
                SELECT 1 FROM public.privacy_commit_versions v
                LEFT JOIN public.raw_events r ON r.id = v.raw_event_id
                LEFT JOIN uatu_authority.raw_events a ON a.id = v.raw_event_id
-               LEFT JOIN public.privacy_raw_removals x ON x.category = 'event' AND x.record_id = v.raw_event_id
-               LEFT JOIN public.privacy_derived_events d USING (raw_event_id,person_id)
-               WHERE r IS DISTINCT FROM a OR (r.id IS NULL) <> (x.record_id IS NOT NULL)
-                  OR r.kind <> 'minimal_commit' OR r.payload <> '{}' OR r.actor_keys <> '[]'
-                  OR r.external_id <> 'minimal:' || v.raw_event_id::text OR r.payload_schema_version <> 1
-                  OR r.source_key NOT IN ('github_commits','gitlab_commits','forgejo_commits')
-                  OR EXISTS (SELECT 1 FROM public.raw_event_actor_keys WHERE raw_event_id = v.raw_event_id)
-                  OR EXISTS (SELECT 1 FROM public.normalization_jobs WHERE raw_event_id = v.raw_event_id)
-                  OR (SELECT count(*) FROM public.normalized_events WHERE raw_event_id = v.raw_event_id)
-                     <> CASE WHEN d.exclusive_owner THEN 0 ELSE 1 END)
+                WHERE r IS DISTINCT FROM a)
            OR EXISTS (
                SELECT 1 FROM public.privacy_commit_versions v
                JOIN public.normalized_events n USING (raw_event_id)
@@ -203,27 +147,14 @@ BEGIN
                LEFT JOIN uatu_authority.privacy_states ps ON ps.person_id = v.person_id
                WHERE (to_jsonb(n) - 'is_current') IS DISTINCT FROM (to_jsonb(a) - 'is_current')
                   OR (n.is_current <> a.is_current AND (ps.takedown_at IS NULL OR a.is_current))
-                  OR n.kind <> 'commit_authored' OR n.action_key <> 'authored'
-                  OR n.title <> '' OR n.project <> '' OR n.url <> ''
-                  OR (SELECT count(*) FROM public.event_people WHERE normalized_event_id = n.id) <> 1
-                  OR NOT EXISTS (
-                      SELECT 1 FROM public.event_people ep JOIN uatu_authority.event_people original
-                          ON original.normalized_event_id = ep.normalized_event_id AND original = ep
-                      JOIN public.identity_assignments ia ON ia.claim_id = ep.identity_claim_id AND ia.person_id = ep.person_id
-                      WHERE ep.normalized_event_id = n.id AND ep.person_id = v.person_id
-                        AND ep.occurred_at = n.occurred_at AND ep.role IN ('author','co_author'))) THEN
+                   OR EXISTS (SELECT * FROM public.event_people WHERE normalized_event_id = n.id
+                              EXCEPT SELECT * FROM uatu_authority.event_people WHERE normalized_event_id = n.id)) THEN
             RAISE EXCEPTION 'shared commit differs or contains restricted evidence';
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)
                WHERE a.deletion_state IN ('deleted','takedown_complete')
-                 AND c.deletion_state IS DISTINCT FROM a.deletion_state)
-       OR EXISTS (SELECT 1 FROM public.privacy_states ps
-                  WHERE ps.deletion_state = 'deleted' AND (
-                      EXISTS (SELECT 1 FROM public.identity_assignments ia WHERE ia.person_id = ps.person_id)
-                      OR EXISTS (SELECT 1 FROM public.event_people ep WHERE ep.person_id = ps.person_id)
-                      OR EXISTS (SELECT 1 FROM public.privacy_ledger l JOIN public.privacy_ledger_events e USING (revision)
-                                 JOIN public.raw_events r ON r.id = e.raw_event_id WHERE l.person_id = ps.person_id))) THEN
+                 AND c.deletion_state IS DISTINCT FROM a.deletion_state) THEN
         RAISE EXCEPTION 'unsupported post-backup erasure';
     END IF;
 END $$;
@@ -270,12 +201,7 @@ INSERT INTO public.privacy_backup_destructions SELECT * FROM uatu_authority.priv
 DELETE FROM public.privacy_exports;
 UPDATE public.persons SET display_name = NULL
 WHERE id IN (SELECT person_id FROM public.privacy_redactions) AND display_name IS NOT NULL;
-CREATE TEMP TABLE suppressed ON COMMIT DROP AS
-SELECT person_id FROM public.privacy_states WHERE takedown_at IS NOT NULL;
-CREATE TEMP TABLE fenced_jobs ON COMMIT DROP AS
-SELECT person_id FROM suppressed
-UNION SELECT o.person_id FROM public.identity_operations o JOIN suppressed s ON o.target_person_id = s.person_id
-      WHERE o.kind IN ('merge','split');
+\ir suppression_scope.sql
 UPDATE public.sync_runs SET status = 'canceled', finished_at = now()
 WHERE person_id IN (SELECT person_id FROM fenced_jobs) AND status IN ('queued','running');
 UPDATE public.jobs SET status = 'canceled', lease_owner = '', lease_expires_at = NULL,
@@ -290,6 +216,8 @@ WHERE is_current AND raw_event_id IN (
     JOIN suppressed s ON s.person_id = ep.person_id
     UNION SELECT raw_event_id FROM moved_events);
 
+\ir verify_erasure.sql
+
 DO $$
 BEGIN
     IF EXISTS (SELECT * FROM uatu_authority.privacy_revisions EXCEPT SELECT * FROM public.privacy_revisions)
@@ -300,19 +228,8 @@ BEGIN
        OR EXISTS (SELECT * FROM uatu_authority.privacy_held_names EXCEPT SELECT * FROM public.privacy_held_names)
        OR EXISTS (SELECT * FROM uatu_authority.privacy_backups EXCEPT SELECT * FROM public.privacy_backups)
        OR EXISTS (SELECT * FROM uatu_authority.privacy_backup_destructions EXCEPT SELECT * FROM public.privacy_backup_destructions)
-       OR EXISTS (SELECT 1 FROM public.privacy_exports)
-       OR EXISTS (SELECT 1 FROM public.event_people ep JOIN suppressed USING (person_id)
-                  JOIN public.normalized_events n ON n.id = ep.normalized_event_id WHERE n.is_current)
-       OR EXISTS (SELECT 1 FROM public.jobs JOIN fenced_jobs USING (person_id) WHERE status IN ('queued','running'))
-       OR EXISTS (SELECT 1 FROM public.sync_runs JOIN fenced_jobs USING (person_id) WHERE status IN ('queued','running'))
        OR EXISTS (SELECT 1 FROM public.normalized_events n JOIN moved_events e USING (raw_event_id)
                   WHERE n.is_current)
-       OR EXISTS (SELECT 1 FROM public.normalized_events n JOIN public.event_people ep ON ep.normalized_event_id = n.id
-                  JOIN public.privacy_ledger_claims c ON c.claim_id = ep.identity_claim_id
-                  JOIN public.identity_assignments ia ON ia.identity_key_id = c.identity_key_id
-                  JOIN suppressed s ON s.person_id = ia.person_id WHERE n.is_current)
-       OR EXISTS (SELECT 1 FROM public.persons p JOIN public.privacy_redactions r ON p.id = r.person_id
-                  WHERE p.display_name IS NOT NULL)
        OR EXISTS (SELECT 1 FROM uatu_authority.privacy_backup_inventory b JOIN recovery_input USING (backup_id)
                   WHERE b.expires_at <= clock_timestamp()) THEN
         RAISE EXCEPTION 'recovery verification failed';

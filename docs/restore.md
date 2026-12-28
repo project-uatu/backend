@@ -86,6 +86,15 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
 
 ## Operator approval
 
+Keep all SQL files in `internal/store/recovery/` together. Approval reruns
+the local suppression and erasure checks on the final database before
+recording a receipt. It checks policy and hold state against the ledger,
+redacted names, exports, job and event visibility, cleanup dispositions
+and minimized commit contents. Allow time for full table scans. These
+checks cannot detect every omission from a copy. Verify the archive digest
+and independent authority separately. On failure, keep access blocked,
+discard the damaged copy and investigate before repeating the transfer.
+
 Schema 027 adds a second fence for complete `pg_dump` / `pg_restore`
 copies. PostgreSQL refreshes `privacy_database_instance` during restore.
 The generated UUID must match `privacy_runtime` for a runtime connection to
@@ -213,7 +222,10 @@ go test ./internal/store -count=1 -run '^TestDerivedCleanup' -v
 
 The test exercises a hold and release, partial cleanup, replay, normalization,
 and a real dump after derived cleanup. It reconciles twice, then injects a
-queued job to verify the candidate is rejected. Separate cases exercise
+canceled job to verify the candidate is rejected. Each of the four cleanup
+drills repeats its fault on an isolated final copy, checks that approval
+fails without consuming verification, and approves a separate clean copy.
+Separate cases exercise
 shared evidence under hold, ambiguous attribution and transaction rollback.
 
 ## Raw erasure drill

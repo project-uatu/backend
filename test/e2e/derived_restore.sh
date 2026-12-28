@@ -68,49 +68,66 @@ for attempt in 1 2; do
         AND NOT EXISTS (SELECT 1 FROM normalized_events)
         AND NOT EXISTS (SELECT 1 FROM jobs)") == t ]]
 done
+
+# Exercise the same fault on staging and after transfer to the final copy.
+staging=$db
+trap 'rm -rf "$work"; dropdb "$staging"' EXIT
+verification=$(sql -c 'SELECT verification_id FROM privacy_recovery_check WHERE repeated')
+[[ -n $verification ]]
+pg_dump -Fc --no-privileges --schema=public -f "$work/verified.dump" "$staging"
 if [[ $stage == shared ]]; then
-    sql -c "UPDATE normalized_events SET title = 'resurrected'"
-    if reconcile >"$work/log" 2>&1; then
-        echo 'unexpectedly accepted restored commit metadata' >&2
-        exit 1
-    fi
-    grep -Fq 'shared commit differs or contains restricted evidence' "$work/log"
-    echo 'Shared commit restore drill passed'
-    exit 0
-fi
-if [[ $stage == audit ]]; then
-    sql -c "UPDATE identity_operations SET key_fingerprint = NULL, idempotency_key = 'restored',
+    fault="UPDATE normalized_events SET title = 'resurrected'"
+    expected='shared commit differs or contains restricted evidence'
+elif [[ $stage == audit ]]; then
+    fault="UPDATE identity_operations SET key_fingerprint = NULL, idempotency_key = 'restored',
         actor = 'fixture', request_id = 'fixture', evidence = '{\"reason\":\"restored\"}', created_at = now()
         WHERE kind = 'redact'"
-    if reconcile >"$work/log" 2>&1; then
-        echo 'unexpectedly accepted restored audit evidence' >&2
-        exit 1
-    fi
-    grep -Fq 'audit retention differs or erased evidence remains' "$work/log"
-    echo 'Pre-backup audit expiration drill passed'
-    exit 0
-fi
-if [[ $stage == raw ]]; then
+    expected='audit retention differs or erased evidence remains'
+elif [[ $stage == raw ]]; then
     # Simulate corruption under a different UUID with the same source ID.
-    sql -c "ALTER TABLE raw_events DISABLE TRIGGER suppress_raw_event;
+    fault="ALTER TABLE raw_events DISABLE TRIGGER suppress_raw_event;
         INSERT INTO raw_events (id,forge_instance_id,external_id,kind,payload,payload_schema_version)
         SELECT gen_random_uuid(),id,'identity-generation-event','change','{}',1 FROM forge_instances;
         ALTER TABLE raw_events ENABLE TRIGGER suppress_raw_event"
-    if reconcile >"$work/log" 2>&1; then
-        echo 'unexpectedly accepted resurrected original' >&2
+    expected='raw erasure differs or erased records remain'
+else
+    # Canceled jobs pass the queued/running check but still violate erasure.
+    fault="INSERT INTO jobs (id,person_id,forge_instance_id,source_key,status)
+        SELECT gen_random_uuid(), p.id, f.id, 'github_history', 'canceled' FROM persons p CROSS JOIN forge_instances f"
+    expected='derived cleanup differs or erased records remain'
+fi
+reject_fault() {
+    sql -c "$fault"
+    if "$@" >"$work/log" 2>&1; then
+        echo "unexpectedly accepted $stage data during $1" >&2
         exit 1
     fi
-    grep -Fq 'raw erasure differs or erased records remain' "$work/log"
-    echo 'Pre-backup raw erasure drill passed'
-    exit 0
-fi
-# A candidate with a matching revision but resurrected collection state
-# must be rejected even if the original operation receipts are intact.
-sql -c "INSERT INTO jobs (id,person_id,forge_instance_id,source_key,status)
-        SELECT gen_random_uuid(), p.id, f.id, 'github_history', 'queued' FROM persons p CROSS JOIN forge_instances f"
-if reconcile >"$work/log" 2>&1; then
-    echo 'unexpectedly accepted resurrected data' >&2
-    exit 1
-fi
-grep -Fq 'derived cleanup differs or erased records remain' "$work/log"
-echo 'Pre-backup derived cleanup drill passed'
+    grep -Fq "$expected" "$work/log" || { cat "$work/log" >&2; exit 1; }
+    [[ $(sql -c 'SELECT admitted FROM privacy_runtime_status') == f ]]
+    [[ $(sql -c 'SELECT verification_id FROM privacy_recovery_check') == "$verification" ]]
+}
+reject_fault reconcile
+approve() {
+    sql -v installation_id="$installation" -v revision="$revision" -v backup_id="$backup" \
+        -v sha256="$digest" -v verification_id="$verification" -v instance_id="$instance" \
+        -v ticket_id="$ticket" -f internal/store/recovery/approve.sql
+}
+for copy in damaged clean; do
+    db="${staging}_${copy}"
+    createdb "$db"
+    trap 'rm -rf "$work"; dropdb "$db"; dropdb "$staging"' EXIT
+    sql -c 'DROP SCHEMA public'
+    pg_restore --exit-on-error --no-owner --no-privileges -d "$db" "$work/verified.dump"
+    instance=$(sql -c 'SELECT instance_id FROM privacy_database_instance')
+    ticket=$(sql -c 'SELECT gen_random_uuid()')
+    if [[ $copy == damaged ]]; then
+        reject_fault approve
+        [[ $(sql -c "SELECT count(*) FROM privacy_recovery_approvals WHERE ticket_id = '$ticket'") == 0 ]]
+    else
+        approve
+        [[ $(sql -c 'SELECT admitted FROM privacy_runtime_status') == t ]]
+    fi
+    dropdb "$db"
+    trap 'rm -rf "$work"; dropdb "$staging"' EXIT
+done
+echo "Pre-backup $stage restore and approval drill passed"
