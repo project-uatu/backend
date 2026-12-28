@@ -61,6 +61,18 @@ func TestStoreExecuteIdentityMergeCrossForge(t *testing.T) {
 	if mergedInto == nil || *mergedInto != target.ID {
 		t.Errorf("merged_into = %v, want %s", mergedInto, target.ID)
 	}
+	if _, err := f.s.APIPersonByID(t.Context(), f.person.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("retired source lookup: %v, want ErrNotFound", err)
+	}
+	if got, err := f.s.APIPersonByID(t.Context(), target.ID); err != nil || got.ID != target.ID {
+		t.Errorf("survivor lookup: %+v, %v", got, err)
+	}
+	for _, search := range []string{"", "octocat"} {
+		page, more, err := f.s.ListAPIPersons(t.Context(), search, uuid.Nil, 1)
+		if err != nil || more || len(page) != 1 || page[0].ID != target.ID {
+			t.Errorf("directory %q: %+v, more=%t, err=%v; want only survivor", search, page, more, err)
+		}
+	}
 	var accountPerson uuid.UUID
 	if err := f.s.db.QueryRow(t.Context(), `
 		SELECT person_id FROM source_accounts WHERE forge_instance_id = $1 AND account_id = '42'`, f.forge.ID).Scan(&accountPerson); err != nil {

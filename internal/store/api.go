@@ -511,6 +511,7 @@ func (s *Store) ListAPIPersons(ctx context.Context, search string, after uuid.UU
 		SELECT p.id, p.display_name, p.created_at
 		FROM persons p
 		WHERE p.id > $1
+		  AND p.merged_into IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM privacy_states ps WHERE ps.person_id = p.id AND ps.takedown_at IS NOT NULL)
 		  AND ($2 = '' OR position(lower($2) in lower(COALESCE(p.display_name, ''))) > 0
 		       OR EXISTS (
@@ -552,6 +553,7 @@ func (s *Store) APIPersonByID(ctx context.Context, personID uuid.UUID) (APIPerso
 		SELECT p.id, p.display_name, p.created_at
 		FROM persons p
 		WHERE p.id = $1
+		  AND p.merged_into IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM privacy_states ps WHERE ps.person_id = p.id AND ps.takedown_at IS NOT NULL)`, personID).
 		Scan(&person.ID, &person.DisplayName, &person.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
