@@ -63,7 +63,9 @@ authentication, idempotent replay, conflicting keys, safe errors and audit recor
    #76. Then delete derived data and collection state before raw identities and
    payloads. Test that normalization cannot rebuild deleted associations.
 2. [#76 Backups and restores](https://github.com/project-uatu/backend/issues/76):
-   once the tombstone format is stable, implement backup expiry and a restore
+   follow [accepted ADR 0019](adr/0019-privacy-recovery.md) for post-backup
+   takedowns, shared evidence and conflicting legal holds.
+   Once the tombstone format is stable, implement backup expiry and a restore
    runbook that reapplies current privacy decisions before serving traffic.
    Rehearse pre-backup deletion, post-backup takedown and legal holds. Make a
    successful restore drill a release condition for destructive deletion.
