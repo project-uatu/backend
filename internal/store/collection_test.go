@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -524,6 +525,35 @@ func TestStore_collectionJobClaimsAreExclusiveAndFenceStaleWorkers(t *testing.T)
 	}
 	if err := s.ReleaseCollectionJob(ctx, newClaim); err != nil {
 		t.Fatalf("ReleaseCollectionJob: %v", err)
+	}
+}
+
+func TestStore_collectionDeadlineRollsBack(t *testing.T) {
+	s := testStore(t)
+	job := enqueueAttemptBoundedJob(t, s, 3)
+	ctx := t.Context()
+	func() {
+		lock, err := s.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := lock.Rollback(ctx); err != nil {
+				t.Errorf("release jobs lock: %v", err)
+			}
+		}()
+		if _, err := lock.Exec(ctx, "LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if _, _, err := s.ClaimCollectionJob(short, "blocked", time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("blocked claim = %v, want deadline exceeded", err)
+		}
+	}()
+	claim, found, err := s.ClaimCollectionJob(ctx, "next", time.Minute)
+	if err != nil || !found || claim.ID != job.ID || claim.Attempts != 1 {
+		t.Fatalf("claim after timeout = %+v, %v; want first attempt on %s", claim, err, job.ID)
 	}
 }
 

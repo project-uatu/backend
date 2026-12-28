@@ -14,7 +14,13 @@ import (
 	commitpkg "github.com/project-uatu/backend/internal/commit"
 )
 
-// SourceGitHubHistory identifies person-centric GitHub activity collection.
+// Bound individual operations, including pool waits. A collection page can
+// write hundreds of events, so it gets a separate budget from lease updates.
+const (
+	operationTimeout = 30 * time.Second
+	batchTimeout     = 2 * time.Minute
+)
+
 const (
 	// SourceGitHubHistory identifies person-centric GitHub activity collection.
 	SourceGitHubHistory = "github_history"
@@ -49,6 +55,8 @@ var ErrSchemaIncompatible = errors.New("database schema is not compatible with t
 // A schema that is newer than this release is accepted so that old replicas
 // keep serving during a rolling upgrade.
 func Open(ctx context.Context, options Options) (*Store, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if options.CommitMaxRepos == 0 {
 		options.CommitMaxRepos = commitpkg.DefaultMaxRepositories
 	}
@@ -69,6 +77,8 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 // Migrate applies pending schema migrations under a database-wide lock, so
 // concurrent callers are serialized, and then closes its connections.
 func Migrate(ctx context.Context, options Options) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
 	pool, err := openPool(ctx, options)
 	if err != nil {
 		return err

@@ -132,6 +132,8 @@ var ErrIdentityConflict = errors.New("identity is assigned to another person")
 
 // CreateForgeInstance creates a forge instance or returns its existing record.
 func (s *Store) CreateForgeInstance(ctx context.Context, provider, baseURL string) (ForgeInstance, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	return createForgeInstance(ctx, s.db, provider, baseURL)
 }
 
@@ -178,6 +180,8 @@ func (s *Store) TrackGitHubAccountForPerson(ctx context.Context, personID, forge
 }
 
 func (s *Store) trackGitHubAccount(ctx context.Context, expectedPersonID, forgeInstanceID uuid.UUID, account GitHubAccount, onboardingLogin string) (tracked GitHubAccount, trackErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return GitHubAccount{}, fmt.Errorf("begin GitHub account tracking: %w", err)

@@ -83,6 +83,9 @@ func secureAPI(next http.Handler, options Options, logger *slog.Logger) http.Han
 				writeAuthError(w, logger, requestID, http.StatusUnauthorized, "unauthorized", "valid bearer token required")
 				return
 			}
+			ctx, cancel := context.WithTimeout(r.Context(), apiTimeout)
+			defer cancel()
+			r = r.WithContext(ctx)
 		}
 		next.ServeHTTP(w, r)
 	})

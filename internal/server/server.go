@@ -23,6 +23,7 @@ type historyStore interface {
 }
 
 const (
+	apiTimeout      = 10 * time.Second
 	readyTimeout    = 2 * time.Second
 	shutdownTimeout = 10 * time.Second
 )
@@ -260,6 +261,9 @@ func writeResponseStatus(w http.ResponseWriter, r *http.Request, logger apiLogge
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, logger apiLogger, status int, message string) {
+	if status == http.StatusInternalServerError && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		status, message = http.StatusServiceUnavailable, "request took too long"
+	}
 	code := "internal_error"
 	switch status {
 	case http.StatusBadRequest:

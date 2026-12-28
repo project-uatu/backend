@@ -109,6 +109,8 @@ func (s *Store) EnqueueCollectionJob(ctx context.Context, input CollectionJobInp
 }
 
 func (s *Store) enqueueCollectionJob(ctx context.Context, input CollectionJobInput, matchMode idempotencyMatchMode) (job CollectionJob, enqueueErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	windowToSupplied := !input.Window.To.IsZero()
 	if input.PersonID == uuid.Nil || input.ForgeInstanceID == uuid.Nil || input.SourceKey == "" {
 		return CollectionJob{}, errors.New("collection job requires person, forge instance and source")
@@ -305,6 +307,8 @@ func (s *Store) EnqueueHistoryWithKey(ctx context.Context, personID, forgeInstan
 }
 
 func (s *Store) historyInput(ctx context.Context, personID, forgeInstanceID uuid.UUID, idempotencyKey string) (CollectionJobInput, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if personID == uuid.Nil || forgeInstanceID == uuid.Nil {
 		return CollectionJobInput{}, errors.New("history enqueue requires person and forge")
 	}
@@ -364,6 +368,8 @@ func (s *Store) historyInput(ctx context.Context, personID, forgeInstanceID uuid
 }
 
 func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, input CollectionJobInput) (job CollectionJob, bindErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	personID, forgeInstanceID, sourceKey, key := input.PersonID, input.ForgeInstanceID, input.SourceKey, input.IdempotencyKey
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -543,6 +549,8 @@ func (s *Store) ClaimCollectionJob(ctx context.Context, owner string, lease time
 // so a worker never claims work it has no connector for. Empty sources allows
 // every source.
 func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, lease time.Duration, sources []string) (claim JobClaim, found bool, claimErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if owner == "" || lease <= 0 {
 		return JobClaim{}, false, errors.New("job claim requires owner and positive lease")
 	}
@@ -709,6 +717,8 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 // RenewCollectionLease extends a live claim without allowing a stale worker to
 // renew work that has already been reclaimed.
 func (s *Store) RenewCollectionLease(ctx context.Context, claim JobClaim, lease time.Duration) (renewErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if lease <= 0 {
 		return errors.New("collection lease duration must be positive")
 	}
@@ -743,6 +753,8 @@ func (s *Store) RenewCollectionLease(ctx context.Context, claim JobClaim, lease 
 // PersistCollectionPage stores a page and advances its cursor only when the
 // connector completed the page successfully.
 func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page event.Page, report event.FetchReport, successful bool, normalizerVersion int, reservationID uuid.UUID) (done bool, persistErr error) {
+	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	defer cancel()
 	if normalizerVersion < 1 {
 		return false, errors.New("normalizer version must be positive")
 	}
@@ -1118,6 +1130,8 @@ type RetryOptions struct {
 func (s *Store) RetryCollectionJob(
 	ctx context.Context, claim JobClaim, cause error, retryAt time.Time, options RetryOptions,
 ) (retryErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	waitReason := "retry"
 	if options.RateLimited {
 		waitReason = "rate_limit"
@@ -1193,6 +1207,8 @@ func (s *Store) RetryCollectionJob(
 // DeferCollectionJob returns a claimed job to the queue without consuming a
 // fetch attempt, for example when a shared quota bucket is empty.
 func (s *Store) DeferCollectionJob(ctx context.Context, claim JobClaim, retryAt time.Time) (deferErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin collection deferral: %w", err)
@@ -1227,6 +1243,8 @@ func (s *Store) DeferCollectionJob(ctx context.Context, claim JobClaim, retryAt 
 // FailCollectionJob permanently fails a job that cannot be processed by this
 // worker configuration.
 func (s *Store) FailCollectionJob(ctx context.Context, claim JobClaim, reason string) (failErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if reason == "" {
 		return errors.New("collection failure reason is required")
 	}
@@ -1262,6 +1280,8 @@ func (s *Store) FailCollectionJob(ctx context.Context, claim JobClaim, reason st
 // ReleaseCollectionJob returns a canceled live job to the due queue, or marks
 // it failed when its configured attempt limit is exhausted.
 func (s *Store) ReleaseCollectionJob(ctx context.Context, claim JobClaim) (releaseErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin collection release: %w", err)
@@ -1548,6 +1568,8 @@ func recordRateLimitTx(ctx context.Context, tx pgx.Tx, bucket string, remaining 
 
 // ReserveRateLimit reserves one request from a provider quota bucket.
 func (s *Store) ReserveRateLimit(ctx context.Context, bucket string, claim JobClaim, lease time.Duration) (reservation QuotaReservation, reserveErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if bucket == "" || lease <= 0 {
 		return QuotaReservation{}, errors.New("rate-limit reservation requires bucket and positive lease")
 	}
@@ -1640,6 +1662,8 @@ func rollbackTx(ctx context.Context, tx pgx.Tx, operation string, resultErr *err
 
 // ReleaseRateLimit settles an attempted request whose response could not be persisted.
 func (s *Store) ReleaseRateLimit(ctx context.Context, reservationID uuid.UUID) (releaseErr error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	if reservationID == uuid.Nil {
 		return errors.New("quota reservation ID is required")
 	}

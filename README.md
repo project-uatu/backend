@@ -126,6 +126,12 @@ a URL or local storage. CORS is disabled unless exact origins are configured
 with `UATU_CORS_ORIGINS`. It is not a substitute for authentication. The API
 contract is documented in [OpenAPI](docs/openapi/v1.yaml).
 
+Authenticated API operations have a ten-second deadline. Database work that
+exceeds it returns `503`; shorter query and caller deadlines still apply.
+Collector database operations have a 30-second budget, with two minutes for
+page persistence and normalization batches. These limits apply separately
+to each operation. Schema migrations have a 15-minute deadline.
+
 `POST /v1/persons/{id}/sync` returns `409` when its `Idempotency-Key` is already
 bound to a different job, or when different collection work is active for the
 same person and forge. Repeating the same request returns the original job.
