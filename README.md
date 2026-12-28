@@ -254,8 +254,11 @@ Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
 Only the test binary can erase originals, source accounts and identity keys.
 Collection skips events matching an erased source ID or normalized actor,
 including matches on another contributor's scan. Suppression fingerprints
-are restricted personal data. Holds protect shared originals. Unresolved
-cases require review.
+are restricted personal data. Holds protect shared originals. Bounded pages
+prefer exclusive events; a page may commit eligible removals while leaving a
+held shared original for review. Account and identity erasure waits until all
+remaining event candidates are eligible. `review_required` never means
+`raw_complete`.
 
 Migration 025 adds an [audit retention drill](docs/restore.md#audit-retention-drill).
 After derived cleanup, the raw deadline (default 90 days from takedown)

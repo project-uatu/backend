@@ -79,25 +79,29 @@ func eraseRawTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version i
 	if review {
 		return "review_required", nil
 	}
+	// Prefer exclusive records so a held shared original cannot occupy
+	// the first slot forever. Every record still needs fresh owner checks.
 	rows, err := tx.Query(ctx, `
 		SELECT raw_event_id FROM privacy_derived_events d WHERE person_id = $1
 		AND NOT EXISTS (SELECT 1 FROM privacy_raw_removals r
 		                WHERE r.category = 'event' AND r.record_id = d.raw_event_id)
-		ORDER BY raw_event_id LIMIT $2`, op.PersonID, limit)
+		ORDER BY d.exclusive_owner DESC, d.raw_event_id LIMIT $2`, op.PersonID, limit)
 	if err != nil {
 		return "", fmt.Errorf("select raw page: %w", err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	page, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
 		return "", fmt.Errorf("read raw page: %w", err)
 	}
+	ids := make([]uuid.UUID, 0, len(page))
 	var versions []minimalCommit
-	for _, id := range ids {
+	for _, id := range page {
 		ok, err := rawOwnersDue(ctx, tx, id)
 		if err != nil {
 			return "", err
 		}
 		if ok {
+			ids = append(ids, id)
 			continue
 		}
 		keep, err := sharedCommitVersions(ctx, tx, id, op.PersonID)
@@ -105,14 +109,20 @@ func eraseRawTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version i
 			return "", err
 		}
 		if len(keep) == 0 {
-			return "review_required", nil
+			continue
 		}
+		ids = append(ids, id)
 		versions = append(versions, keep...)
+	}
+	// Blocked originals stay in the next page. Only an empty candidate
+	// query permits removing accounts or keys, or recording completion.
+	if len(page) != 0 && len(ids) == 0 {
+		return "review_required", nil
 	}
 	// Record removals and their parent batch atomically. A separate empty
 	// pass proves exhaustion, including after an interrupted full page.
 	var accounts, keys []uuid.UUID
-	if len(ids) == 0 {
+	if len(page) == 0 {
 		err = tx.QueryRow(ctx, `
 			SELECT ARRAY(SELECT forge_instance_id FROM source_accounts WHERE person_id = $1 ORDER BY 1 LIMIT $2),
 			       ARRAY(SELECT DISTINCT identity_key_id FROM identity_claims WHERE person_id = $1 ORDER BY 1 LIMIT $2)`,

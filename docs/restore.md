@@ -225,8 +225,9 @@ and a real dump after derived cleanup. It reconciles twice, then injects a
 canceled job to verify the candidate is rejected. Each of the four cleanup
 drills repeats its fault on an isolated final copy, checks that approval
 fails without consuming verification, and approves a separate clean copy.
-Separate cases exercise
-shared evidence under hold, ambiguous attribution and transaction rollback.
+The partial-hold case applies the same final-copy checks to raw erasure.
+Separate cases exercise shared evidence under hold, ambiguous attribution
+and transaction rollback.
 
 ## Raw erasure drill
 
@@ -237,12 +238,17 @@ go test ./internal/store -count=1 -run '^TestRawErasure' -v
 ```
 
 The test binary fences writers with table locks and removes up to 100 events,
-accounts or identity keys per transaction, including dependent rows. Each
-batch advances the installation revision. A final empty pass verifies exhaustion.
-The drill covers rollback, replay, shared evidence under hold, release, and
-another contributor's collection page. It dumps both exclusive and shared
-cases after erasure, reconciles twice and rejects a reinserted original under
-a different UUID. Recovery requires matching batch and removal records.
+accounts or identity keys per transaction, including dependent rows. Pages
+prefer exclusive events. If a page contains both eligible and blocked shared
+originals, only the eligible removals commit; a later all-blocked page returns
+`review_required` without advancing to accounts, identity keys or `raw_complete`.
+Each batch advances the installation revision. A final empty pass verifies exhaustion.
+The drill covers rollback, replay, mixed pages with a held shared original,
+shared evidence under hold, release, and
+another contributor's collection page. It dumps exclusive, shared and
+partially processed cases after erasure, reconciles twice and rejects a
+reinserted original under a different UUID. Recovery requires matching batch
+and removal records.
 
 Restrict access to `privacy_raw_removals`: installation-scoped SHA-256
 fingerprints permit matching and may identify guessed values. Keep this

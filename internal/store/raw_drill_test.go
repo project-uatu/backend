@@ -164,6 +164,58 @@ func TestRawErasureAmbiguous(t *testing.T) {
 	}
 }
 
+func TestRawErasurePartialHold(t *testing.T) {
+	ctx := t.Context()
+	f := newIdentityNormalizationFixture(t)
+	other := newAssignedPerson(t, f.s, f.forge, "Other", "other")
+	author := EventPersonInput{PersonID: f.person.ID, Role: "author", IdentityClaimID: &f.claim.ID}
+	saveLinkedEvent(t, f.s, f.forge, "exclusive", "org/repo", author)
+	saveLinkedEvent(t, f.s, f.forge, "shared", "org/repo", author, other.as("reviewer"))
+	if _, err := f.s.db.Exec(ctx, `
+		UPDATE raw_events r SET source_key = original.source_key, actor_keys = original.actor_keys
+		FROM raw_events original WHERE original.id = $1 AND r.id <> $1;
+		INSERT INTO raw_event_actor_keys SELECT id,'login',forge_instance_id,'octocat' FROM raw_events WHERE id <> $1;
+		UPDATE raw_events SET actor_keys = actor_keys ||
+		    jsonb_build_array(jsonb_set(actor_keys->0, '{key,identity_key,value}', '"other"'))
+		    WHERE external_id = 'shared';
+		INSERT INTO raw_event_actor_keys SELECT id,'login',forge_instance_id,'other' FROM raw_events WHERE external_id = 'shared'`,
+		pgx.QueryExecModeSimpleProtocol, f.rawEventID); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour)
+	if _, _, err := f.s.ExecutePrivacyTakedown(ctx, PrivacyTakedownInput{
+		Operation: IdentityOperationInput{IdempotencyKey: "hold"}, PersonID: other.person.ID,
+		LegalHoldUntil: &until, Reason: "shared evidence",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedCleanupDrill(t, f, false, 91)
+	finishDerived(t, f, 1)
+	checkRaw(t, f, "single", 1, "more", false)
+	if countRows(t, f.s, `SELECT count(*) FROM raw_events`) != 2 {
+		t.Fatal("one-row limit was not respected")
+	}
+	// A page containing both an eligible record and a held original must
+	// commit only the eligible removal, even on an idempotent retry.
+	for _, replay := range []bool{false, true} {
+		got, repeated, err := runCleanupDrill(t, f, "mixed", 1, 2, "raw", eraseRawTx)
+		if err != nil || got != "more" || repeated != replay {
+			t.Fatalf("mixed page: %s, replay=%t, err=%v", got, repeated, err)
+		}
+	}
+	checkRaw(t, f, "blocked", 1, "review_required", false)
+	if countRows(t, f.s, `SELECT count(*) FROM privacy_raw_removals WHERE category = 'event'
+	    AND NOT EXISTS (SELECT 1 FROM privacy_raw_batches WHERE complete)
+	    AND (SELECT count(*) FROM identity_assignments) = 2
+	    AND (SELECT count(*) FROM raw_events) = 1
+	    AND EXISTS (SELECT 1 FROM raw_events r JOIN normalized_events n ON n.raw_event_id = r.id
+	                JOIN event_people ep ON ep.normalized_event_id = n.id
+	                WHERE r.external_id = 'shared' AND NOT n.is_current AND ep.person_id = $1)`, other.person.ID) != 2 {
+		t.Fatal("partial page lost protected evidence or advanced to identity erasure")
+	}
+	restoreCleanup(t, f, "partial")
+}
+
 func TestRawErasureShared(t *testing.T) {
 	ctx := t.Context()
 	f := newIdentityNormalizationFixture(t)
