@@ -158,6 +158,19 @@ return `404`. Replaying the original takedown returns the recorded result,
 including after a legal hold expires. Unsupported methods return `405` with
 an `Allow` header.
 
+Migration 018 assigns the installation a UUID and backfills one privacy ledger
+entry per existing takedown, ordered by takedown time and person ID. Migration
+stops if a takedown lacks a unique audit operation. Allow time for the backfill:
+it serializes with identity changes and event linking. Each new takedown records
+policy version 1, its hold, and deadlines measured in 24-hour days from takedown
+in the same transaction. Backup retention applies from backup creation.
+
+Restrict access to the ledger and its linked claim and event IDs. These IDs
+can identify historical owners after a merge or split. The local revision
+cannot establish whether a backup contains all subsequent decisions. Keep
+restores offline pending [reconciliation](docs/adr/0019-privacy-recovery.md).
+This migration enables no automatic deletion.
+
 On interruption or termination, `serve` allows up to 10 seconds for in-flight
 HTTP requests to finish. If that deadline expires or graceful shutdown otherwise
 fails, remaining connections are closed, active handlers are awaited, and the
