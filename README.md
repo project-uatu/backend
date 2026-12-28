@@ -180,7 +180,8 @@ Restrict access to the ledger and its linked claim and event IDs. These IDs
 can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
-procedure requires migration 022 and independent evidence of the final revision.
+procedure supports matching schema versions 022 or 023 and requires independent
+evidence of the final revision.
 This migration enables no automatic deletion.
 
 After takedown, `GET /v1/persons/{id}/retention` returns the current version,
@@ -236,6 +237,16 @@ ledger version requires investigation.
 Checks record an audit operation only. No worker runs automatically. A due
 deadline does not establish that shared evidence can be erased. Destructive
 deletion remains disabled pending the [ADR 0019 restore drills](docs/adr/0019-privacy-recovery.md).
+
+Migration 023 records derived cleanup batches and prevents normalization from
+rebuilding removed actions. Only [isolated tests](docs/restore.md#derived-cleanup-drill)
+invoke cleanup. Each batch processes up to 100 raw event IDs or collection
+records combined; one event can have multiple normalized versions and roles.
+Shared events retain the other contributors' links. Unresolved ownership
+requires review. The original evidence, identities and audit history remain.
+Policy replacement is blocked after cleanup starts. Hold changes remain
+available. A completed derived batch requires review until a raw-stage
+scheduler exists.
 
 **Private export procedure (migration 019).** Use the operator bearer credential
 on both requests. Verify the recipient and purpose before creating an export.

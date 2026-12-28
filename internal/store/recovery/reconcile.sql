@@ -33,8 +33,8 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) <> 22
-       OR (SELECT max(version) FROM public.schema_migrations) IS DISTINCT FROM 22
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23)
+       OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
         RAISE EXCEPTION 'incompatible recovery schema';
@@ -82,8 +82,28 @@ BEGIN
                   EXCEPT SELECT identity_key_id, person_id FROM public.identity_assignments) THEN
         RAISE EXCEPTION 'identity mapping requires manual review';
     END IF;
-    -- No destructive stage is supported by schema 022. Never infer erasure
-    -- from a timestamp or try to repair missing destructive history.
+    -- Do not replay destructive batches against a different recovery point.
+    -- Require identical dispositions and verify pre-backup cleanup directly.
+    IF (SELECT max(version) FROM public.schema_migrations) = 23 THEN
+        IF EXISTS (SELECT * FROM uatu_authority.privacy_derived_batches EXCEPT SELECT * FROM public.privacy_derived_batches)
+           OR EXISTS (SELECT * FROM public.privacy_derived_batches EXCEPT SELECT * FROM uatu_authority.privacy_derived_batches)
+           OR EXISTS (SELECT * FROM uatu_authority.privacy_derived_events EXCEPT SELECT * FROM public.privacy_derived_events)
+           OR EXISTS (SELECT * FROM public.privacy_derived_events EXCEPT SELECT * FROM uatu_authority.privacy_derived_events)
+           OR EXISTS (SELECT 1 FROM public.privacy_derived_events d
+                      JOIN public.normalized_events n USING (raw_event_id)
+                      LEFT JOIN public.event_people ep ON ep.normalized_event_id = n.id
+                      WHERE d.exclusive_owner OR ep.person_id = d.person_id)
+           OR EXISTS (SELECT 1 FROM public.privacy_derived_batches b WHERE b.complete AND (
+               EXISTS (SELECT 1 FROM public.event_people WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.contribution_counts WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.jobs WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.sync_runs WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.sync_coverage WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.checkpoints WHERE person_id = b.person_id)
+               OR EXISTS (SELECT 1 FROM public.known_repositories WHERE person_id = b.person_id))) THEN
+            RAISE EXCEPTION 'derived cleanup differs or erased records remain';
+        END IF;
+    END IF;
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)
                WHERE a.deletion_state IN ('deleted','takedown_complete')
                  AND c.deletion_state IS DISTINCT FROM a.deletion_state)
