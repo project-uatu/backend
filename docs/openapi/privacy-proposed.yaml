@@ -15,56 +15,6 @@ servers:
 security:
   - bearerAuth: []
 paths:
-  /v1/persons/{id}/retention:
-    parameters:
-      - $ref: ./v1.yaml#/components/parameters/personID
-    get:
-      operationId: getPrivacyRetention
-      summary: Inspect the current policy, hold and deadlines after takedown
-      responses:
-        "200":
-          $ref: "#/components/responses/Schedule"
-        default:
-          $ref: ./v1.yaml#/components/responses/Error
-    post:
-      operationId: changePrivacyRetention
-      summary: Replace a retention policy, place a hold or release a hold
-      description: |
-        The original takedown establishes version 1. Supply its current version
-        to prevent concurrent edits from overwriting one another. Each successful
-        change increments the version. A stale version or a change to a completed
-        stage returns 409. Evaluate replay before checking the current version.
-        Policy replacement preserves the hold and recomputes UTC deadlines from
-        the original takedown. A hold suspends deletion only.
-      parameters:
-        - $ref: "#/components/parameters/key"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [reason, expected_version]
-              properties:
-                reason: { $ref: "#/components/schemas/Reason" }
-                expected_version: { type: integer, minimum: 1 }
-                policy: { $ref: "#/components/schemas/Policy" }
-                hold_until: { type: string, format: date-time, description: Future UTC instant }
-                release_hold: { const: true }
-              oneOf:
-                - required: [policy]
-                - required: [hold_until]
-                - required: [release_hold]
-      responses:
-        "201":
-          $ref: "#/components/responses/Schedule"
-        "200":
-          $ref: "#/components/responses/Schedule"
-        "409":
-          $ref: ./v1.yaml#/components/responses/Error
-        default:
-          $ref: ./v1.yaml#/components/responses/Error
   /v1/persons/{id}/deletions:
     post:
       operationId: advancePrivacyDeletion
@@ -226,38 +176,7 @@ components:
       minLength: 1
       maxLength: 500
       description: Nonblank operator justification of at most 500 bytes.
-    Policy:
-      type: object
-      additionalProperties: false
-      required: [derived_days, raw_days, audit_days, backup_days]
-      description: Whole UTC days. Derived must precede or equal raw, and raw must precede or equal audit.
-      properties:
-        derived_days: { type: integer, minimum: 1, maximum: 36500 }
-        raw_days: { type: integer, minimum: 1, maximum: 36500 }
-        audit_days: { type: integer, minimum: 1, maximum: 36500 }
-        backup_days: { type: integer, minimum: 1, maximum: 36500 }
   responses:
-    Schedule:
-      description: Current schedule or recorded result of the policy or hold change
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [data]
-            properties:
-              data:
-                type: object
-                additionalProperties: false
-                required: [operation_id, version, policy, takedown_at, derived_due, raw_due, audit_due]
-                properties:
-                  operation_id: { type: string, format: uuid }
-                  version: { type: integer, minimum: 1 }
-                  policy: { $ref: "#/components/schemas/Policy" }
-                  takedown_at: { type: string, format: date-time }
-                  hold_until: { type: string, format: date-time }
-                  derived_due: { type: string, format: date-time }
-                  raw_due: { type: string, format: date-time }
-                  audit_due: { type: string, format: date-time }
     Deletion:
       description: Safe outcome of one authenticated deletion attempt
       content:
