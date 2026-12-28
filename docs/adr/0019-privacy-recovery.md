@@ -1,8 +1,10 @@
 # 0019: Recover privacy decisions across database restores
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-28
+
+Decision authority: Accepted by the maintainer on 2026-12-28.
 
 Issues: [#75](https://github.com/project-uatu/backend/issues/75),
 [#76](https://github.com/project-uatu/backend/issues/76),
@@ -28,9 +30,8 @@ both a person due for deletion and someone whose evidence is on hold.
 | Recover a current PostgreSQL copy separately and reconcile offline | Requires an independent recovery source and a verified recovery point. Keeps the existing transaction boundary. |
 | Introduce a separate online ledger service | Adds a second write authority and requires a protocol for partial commits. |
 
-## Proposed decision
+## Decision
 
-Maintainer acceptance is required before implementing this recovery protocol.
 ADR 0018 still governs ordinary takedown, retention and private export.
 
 1. Keep an append-only sequence of privacy changes in PostgreSQL. Allocate
