@@ -181,7 +181,9 @@ can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
 procedure supports matching schema versions 022 through 026 and requires independent
-evidence of the final revision.
+evidence of the final revision. Schema 026 also supports [verified identity
+moves](docs/restore.md#identity-moves) to a subsequently taken-down person.
+Ambiguous histories require a newer recovery point.
 This migration enables no automatic deletion.
 
 After takedown, `GET /v1/persons/{id}/retention` returns the current version,
