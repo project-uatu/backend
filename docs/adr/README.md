@@ -40,3 +40,4 @@ an ADR unless they change an architectural contract.
 | [0017: Audited identity administration and re-normalization](0017-identity-administration.md) | Accepted |
 | [0018: Privacy lifecycle, retention and deletion](0018-privacy-lifecycle.md) | Accepted |
 | [0019: Recover privacy decisions across database restores](0019-privacy-recovery.md) | Accepted |
+| [0020: Require trusted enrollment for recovery fence upgrades](0020-recovery-upgrade-fence.md) | Accepted |
