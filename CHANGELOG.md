@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.0](https://github.com/project-uatu/backend/compare/v0.4.0...v0.5.0) (2026-12-28)
+
+
+### Features
+
+* accept identity claims with normalization generations ([#68](https://github.com/project-uatu/backend/issues/68)) ([d3b944d](https://github.com/project-uatu/backend/commit/d3b944d221872acf5a28c7e8c172ccde65078fed))
+* add identity normalization generations ([#67](https://github.com/project-uatu/backend/issues/67)) ([36c73a1](https://github.com/project-uatu/backend/commit/36c73a1d628de11481b4aa49eebfe06229b7cc5e))
+* add identity operation audit foundation ([#64](https://github.com/project-uatu/backend/issues/64)) ([f095f5e](https://github.com/project-uatu/backend/commit/f095f5e0f074951865464cbdc599c27428359708))
+* add privacy takedown lifecycle ([#73](https://github.com/project-uatu/backend/issues/73)) ([a9c99a3](https://github.com/project-uatu/backend/commit/a9c99a3597bc21c0070e10ee109ac038b8ba2c0a))
+* merge identities with conflict checks ([#71](https://github.com/project-uatu/backend/issues/71)) ([885fe14](https://github.com/project-uatu/backend/commit/885fe14d15eba484910777624b1ba62a1fbcb03b))
+* rename identities with audited aliases ([#69](https://github.com/project-uatu/backend/issues/69)) ([712feeb](https://github.com/project-uatu/backend/commit/712feebbc8af6025cd05bcaf21db4d7df1f6ae1c))
+* split identity assignments safely ([#70](https://github.com/project-uatu/backend/issues/70)) ([f2ff015](https://github.com/project-uatu/backend/commit/f2ff01510d79c4e792f8909009a868b45baae7d6))
+* submit identity claims without reassignment ([#66](https://github.com/project-uatu/backend/issues/66)) ([e8fdfe6](https://github.com/project-uatu/backend/commit/e8fdfe671eff49870d6322e18b68358e8b293ea5))
+
+
+### Bug Fixes
+
+* **collector:** honor bounded page sizes across forges ([#89](https://github.com/project-uatu/backend/issues/89)) ([9018a75](https://github.com/project-uatu/backend/commit/9018a7580dd7a104185747d4dc456799f9812337))
+* **forgejo:** keep history within the scan window ([#90](https://github.com/project-uatu/backend/issues/90)) ([c47faec](https://github.com/project-uatu/backend/commit/c47faeccd53b8f1d3a0c25eff29736e5ac94fefa))
+* **github:** reject consecutive hyphens in logins ([#92](https://github.com/project-uatu/backend/issues/92)) ([3ecf659](https://github.com/project-uatu/backend/commit/3ecf65951f8463e2066653e058ee7294a3043f4e))
+* **identity:** preserve normalization leases on assignment replay ([#93](https://github.com/project-uatu/backend/issues/93)) ([66addf6](https://github.com/project-uatu/backend/commit/66addf635414fd0a0a4fbc09ebad5b61c90e657c))
+* **store:** bound database work by operation ([#94](https://github.com/project-uatu/backend/issues/94)) ([4d38cf4](https://github.com/project-uatu/backend/commit/4d38cf4741f78cbe05dd080ccae0aab454ac40b0))
+
 ## [0.4.0](https://github.com/project-uatu/backend/compare/v0.3.1...v0.4.0) (2026-12-25)
 
 
