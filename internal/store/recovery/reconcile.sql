@@ -33,7 +33,7 @@ BEGIN
        OR candidate.revision NOT IN (backup.revision, current_head.revision) THEN
         RAISE EXCEPTION 'recovery point, checksum or authority mismatch';
     END IF;
-    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24)
+    IF (SELECT count(*) FROM public.schema_migrations) NOT IN (22, 23, 24, 25)
        OR (SELECT max(version) <> count(*) FROM public.schema_migrations)
        OR EXISTS (SELECT 1 FROM public.schema_migrations c FULL JOIN uatu_authority.schema_migrations a USING (version)
                   WHERE c.checksum IS DISTINCT FROM a.checksum OR c.name IS DISTINCT FROM a.name) THEN
@@ -104,7 +104,7 @@ BEGIN
             RAISE EXCEPTION 'derived cleanup differs or erased records remain';
         END IF;
     END IF;
-    IF (SELECT max(version) FROM public.schema_migrations) = 24 THEN
+    IF (SELECT max(version) FROM public.schema_migrations) >= 24 THEN
         IF EXISTS (SELECT * FROM uatu_authority.privacy_raw_batches EXCEPT SELECT * FROM public.privacy_raw_batches)
            OR EXISTS (SELECT * FROM public.privacy_raw_batches EXCEPT SELECT * FROM uatu_authority.privacy_raw_batches)
            OR EXISTS (SELECT * FROM uatu_authority.privacy_raw_removals EXCEPT SELECT * FROM public.privacy_raw_removals)
@@ -132,6 +132,34 @@ BEGIN
                           AND NOT EXISTS (SELECT 1 FROM public.privacy_raw_removals r
                                           WHERE r.category = 'event' AND r.record_id = d.raw_event_id)))) THEN
             RAISE EXCEPTION 'raw erasure differs or erased records remain';
+        END IF;
+    END IF;
+    IF (SELECT max(version) FROM public.schema_migrations) = 25 THEN
+        -- Compare every retained replay binding, including non-privacy
+        -- identity operations which are never imported by this script.
+        IF EXISTS (SELECT * FROM public.privacy_audit_batches EXCEPT SELECT * FROM uatu_authority.privacy_audit_batches)
+           OR EXISTS (SELECT * FROM uatu_authority.privacy_audit_batches EXCEPT SELECT * FROM public.privacy_audit_batches)
+           OR EXISTS (SELECT * FROM public.privacy_audit_dispositions EXCEPT SELECT * FROM uatu_authority.privacy_audit_dispositions)
+           OR EXISTS (SELECT * FROM uatu_authority.privacy_audit_dispositions EXCEPT SELECT * FROM public.privacy_audit_dispositions)
+           OR EXISTS (SELECT * FROM public.identity_operations WHERE key_fingerprint IS NOT NULL
+                         OR person_id IN (SELECT person_id FROM public.privacy_audit_batches)
+                      EXCEPT SELECT * FROM uatu_authority.identity_operations)
+           OR EXISTS (SELECT * FROM uatu_authority.identity_operations WHERE key_fingerprint IS NOT NULL
+                      EXCEPT SELECT * FROM public.identity_operations)
+           OR EXISTS (SELECT 1 FROM public.privacy_audit_batches b
+                      WHERE NOT EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
+                                        WHERE d.operation_id = b.operation_id AND d.audit_id = b.operation_id))
+           OR EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
+                      JOIN public.privacy_audit_batches b USING (operation_id)
+                      JOIN public.identity_operations o ON o.id = d.audit_id
+                      WHERE o.person_id <> b.person_id OR o.key_fingerprint IS NULL
+                         OR (d.stage = 'expire' AND o.created_at IS NOT NULL)
+                         OR EXISTS (SELECT 1 FROM uatu_authority.privacy_held_names h WHERE h.operation_id = o.id))
+           OR EXISTS (SELECT 1 FROM public.identity_operations o WHERE o.key_fingerprint IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
+                                      WHERE d.audit_id = o.id AND d.stage =
+                                          CASE WHEN o.created_at IS NULL THEN 'expire' ELSE 'minimize' END)) THEN
+            RAISE EXCEPTION 'audit retention differs or erased evidence remains';
         END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM uatu_authority.privacy_states a LEFT JOIN public.privacy_states c USING (person_id)

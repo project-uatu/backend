@@ -80,19 +80,23 @@ type identityOperationScanner interface {
 
 const identityOperationColumns = `
 	id, kind, person_id, COALESCE(target_person_id, '00000000-0000-0000-0000-000000000000'),
-	idempotency_key, request_hash, actor, request_id, evidence, result, created_at, normalizer_version`
+	$2::text, request_hash, coalesce(actor,''), coalesce(request_id,''), coalesce(evidence,'{}'),
+	result, created_at, normalizer_version`
 
 func scanIdentityOperation(row identityOperationScanner) (IdentityOperation, error) {
 	var operation IdentityOperation
 	var evidence, result []byte
+	var createdAt *time.Time
 	if err := row.Scan(&operation.ID, &operation.Kind, &operation.PersonID, &operation.TargetPersonID,
 		&operation.IdempotencyKey, &operation.requestHash, &operation.Actor, &operation.RequestID,
-		&evidence, &result, &operation.CreatedAt, &operation.NormalizerVersion); err != nil {
+		&evidence, &result, &createdAt, &operation.NormalizerVersion); err != nil {
 		return IdentityOperation{}, err
 	}
 	operation.Evidence = append(json.RawMessage(nil), evidence...)
 	operation.Result = append(json.RawMessage(nil), result...)
-	operation.CreatedAt = operation.CreatedAt.UTC()
+	if createdAt != nil {
+		operation.CreatedAt = createdAt.UTC()
+	}
 	return operation, nil
 }
 
@@ -211,7 +215,8 @@ func (s *Store) ExecuteIdentityOperation(
 	existing, err := scanIdentityOperation(tx.QueryRow(ctx, `
 		SELECT `+identityOperationColumns+`
 		FROM identity_operations
-		WHERE person_id = $1 AND idempotency_key = $2
+		WHERE person_id = $1
+		  AND coalesce(key_fingerprint, privacy_operation_key(person_id,idempotency_key)) = privacy_operation_key($1,$2)
 		FOR UPDATE`, input.PersonID, input.IdempotencyKey))
 	if err == nil {
 		targetMatches := existing.TargetPersonID == input.TargetPersonID

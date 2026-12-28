@@ -1,6 +1,6 @@
 # Offline privacy reconciliation
 
-Use this procedure for matching schemas 022, 023 or 024, PostgreSQL 17, one Uatu installation in
+Use this procedure for matching schemas 022 through 025, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
 It does not implement staged erasure or establish that deletion is safe to enable.
@@ -85,7 +85,7 @@ fresh database. Never edit decisions or bypass checks to make a restore pass.
 
 Use a dedicated local PostgreSQL 17 cluster with `createdb` permission, a
 private Unix socket, `psql`, `pg_dump`, `pg_restore`, `dropdb` and `shasum`.
-Build the Uatu version containing migration 022, 023 or 024. From the repository root:
+Build the Uatu version containing migration 022 through 025. From the repository root:
 
 ```sh
 UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory \
@@ -148,3 +148,31 @@ history with the recovery authority. Never use a raw completion receipt as
 proof of audit expiration or backup destruction. A retained shared original
 blocks completion; producing a minimized replacement for active contributors,
 identity remapping and production fencing remain unvalidated.
+
+## Audit retention drill
+
+With migration 025 and the same disposable cluster and environment:
+
+```sh
+go test ./internal/store -count=1 -run '^TestAuditRetention' -v
+```
+
+The drill processes up to 100 earlier operations plus its own receipt in
+each transaction. It checks the latest version and hold between batches.
+An operation naming two people sends the case to review. Expiration also
+stops for outstanding normalization or export references. A sweep covers
+the records present at that time; later operations require another sweep.
+
+At the raw deadline the drill removes evidence, including reasons, and
+released names linked to redaction operations. It fingerprints actor and
+request identifiers until the audit deadline. Once raw erasure is complete
+and the audit deadline passes, only the replay and recovery fields remain:
+operation and person IDs, kind, normalizer version, key fingerprint, request
+hash and safe result. Treat fingerprints and replay data as restricted.
+The append-only batch history retains operation IDs and batch timestamps.
+
+The drill verifies retries and conflicts after both stages, restores an
+expired case twice, then reintroduces evidence and expects rejection.
+Reconciliation requires identical retention history and tombstones.
+If they differ, keep the deployment offline and obtain a verified recovery
+point containing the cleanup.

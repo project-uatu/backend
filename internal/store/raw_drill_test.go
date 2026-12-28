@@ -81,11 +81,11 @@ func TestRawErasureDrill(t *testing.T) {
 		Kind: "change", Payload: []byte(`{}`), PayloadSchemaVersion: 1}); err == nil {
 		t.Fatal("recreated original")
 	}
-	restoreRaw(t, f)
+	restoreCleanup(t, f, "raw")
 	testOtherScan(t, f)
 }
 
-func restoreRaw(t *testing.T, f identityNormalizationFixture) {
+func restoreCleanup(t *testing.T, f identityNormalizationFixture, stage string) {
 	t.Helper()
 	ctx := t.Context()
 	if os.Getenv("UATU_DRILL_SOCKET") != "" {
@@ -93,10 +93,10 @@ func restoreRaw(t *testing.T, f identityNormalizationFixture) {
 		if err := f.s.db.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(ctx, "bash", "../../test/e2e/derived_restore.sh", schema, "raw")
+		cmd := exec.CommandContext(ctx, "bash", "../../test/e2e/derived_restore.sh", schema, stage)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("raw restore: %v\n%s", err, output)
+			t.Fatalf("%s restore: %v\n%s", stage, err, output)
 		}
 		t.Logf("%s", output)
 	}
@@ -203,5 +203,5 @@ func TestRawErasureShared(t *testing.T) {
 	    AND NOT EXISTS (SELECT 1 FROM raw_events)`) != 1 {
 		t.Fatal("shared original should be erased exactly once")
 	}
-	restoreRaw(t, f)
+	restoreCleanup(t, f, "raw")
 }

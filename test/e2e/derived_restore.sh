@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Called by the derived and raw drills while their isolated schemas exist.
+# Called by the retention drills while their isolated schemas exist.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${UATU_DRILL_SOCKET:?use a disposable PostgreSQL cluster}"
@@ -37,6 +37,14 @@ reconcile() {
 }
 for attempt in 1 2; do
     reconcile
+    if [[ $stage == audit ]]; then
+        [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_audit_batches WHERE stage = 'expire')
+            AND NOT EXISTS (SELECT 1 FROM privacy_held_names)
+            AND NOT EXISTS (SELECT 1 FROM raw_events)
+            AND NOT EXISTS (SELECT 1 FROM identity_operations
+                            WHERE evidence IS NOT NULL OR created_at IS NOT NULL OR idempotency_key IS NOT NULL)") == t ]]
+        continue
+    fi
     if [[ $stage == raw ]]; then
         [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_raw_batches WHERE complete)
             AND NOT EXISTS (SELECT 1 FROM raw_events)
@@ -51,6 +59,18 @@ for attempt in 1 2; do
         AND NOT EXISTS (SELECT 1 FROM normalized_events)
         AND NOT EXISTS (SELECT 1 FROM jobs)") == t ]]
 done
+if [[ $stage == audit ]]; then
+    sql -c "UPDATE identity_operations SET key_fingerprint = NULL, idempotency_key = 'restored',
+        actor = 'fixture', request_id = 'fixture', evidence = '{\"reason\":\"restored\"}', created_at = now()
+        WHERE kind = 'redact'"
+    if reconcile >"$work/log" 2>&1; then
+        echo 'unexpectedly accepted restored audit evidence' >&2
+        exit 1
+    fi
+    grep -Fq 'audit retention differs or erased evidence remains' "$work/log"
+    echo 'Pre-backup audit expiration drill passed'
+    exit 0
+fi
 if [[ $stage == raw ]]; then
     # Simulate corruption under a different UUID with the same source ID.
     sql -c "ALTER TABLE raw_events DISABLE TRIGGER suppress_raw_event;
