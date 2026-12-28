@@ -149,6 +149,17 @@ re-normalization. It also requires an `Idempotency-Key`.
 moves identities with conflict checks, preserves raw evidence, and queues a fresh
 collection plan and generation-aware re-normalization. It also requires an
 `Idempotency-Key`.
+
+**[ADR 0017](docs/adr/0017-identity-administration.md) merge runbook.**
+Verify both profiles and choose the surviving ID before merging. Save the
+source ID, target ID and request key. After success, refresh directory and
+target pickers from `GET /v1/persons`. List and search exclude retired
+sources before pagination; `GET /v1/persons/{source}` returns `404`.
+Use the target profile to check moved logins and, after normalization,
+combined contributions. The source row remains for audit. If the response
+was lost, repeat the original merge with the same key and body to recover
+the result.
+
 `POST /v1/persons/{id}/takedown` stops collection and hides current derived
 associations while preserving raw evidence under the configured retention policy
 and any legal hold. It requires an `Idempotency-Key` and a reason; retention

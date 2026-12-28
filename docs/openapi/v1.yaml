@@ -154,6 +154,7 @@ paths:
     get:
       operationId: listPersons
       summary: List or search tracked people
+      description: Excludes merged sources and taken-down people before search and pagination.
       parameters:
         - name: q
           in: query
@@ -223,6 +224,7 @@ paths:
     get:
       operationId: getPerson
       summary: Get a profile and its recorded source coverage
+      description: A merged source or taken-down person returns 404.
       responses:
         "200":
           description: Person profile
@@ -430,6 +432,8 @@ paths:
         Soft-retires the source person, moves identity assignments with conflict
         checks, preserves raw evidence, and queues a fresh collection plan and
         generation-aware re-normalization under ADR 0017.
+        The retired source disappears from directory and profile reads.
+        Replaying the original key and body still returns the recorded result.
       parameters:
         - $ref: "#/components/parameters/personID"
         - name: Idempotency-Key

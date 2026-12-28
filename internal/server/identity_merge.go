@@ -24,9 +24,8 @@ func identityMergeHandler(s apiStore, logger apiLogger) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, ok := requirePerson(w, r, s, logger, personID); !ok {
-			return
-		}
+		// The store checks existence and replay under lock. A successful
+		// merge has already hidden its source from ordinary profile reads.
 		key, ok := requestedIdempotencyKey(w, r, logger)
 		if !ok {
 			return

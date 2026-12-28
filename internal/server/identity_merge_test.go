@@ -76,6 +76,7 @@ func TestHandler_identityMerge(t *testing.T) {
 		t.Errorf("merge input = %+v, want source, target and operation metadata", s.mergeInput)
 	}
 	s.mergeReplay = true
+	s.apiPersonErr = store.ErrNotFound
 	replay := serveIdentityMerge(t, handler, personID, body, "merge-1")
 	if replay.Code != http.StatusOK {
 		t.Errorf("merge replay status = %d, want 200", replay.Code)
@@ -85,19 +86,17 @@ func TestHandler_identityMerge(t *testing.T) {
 func TestHandler_identityMergeRejectsInvalidRequests(t *testing.T) {
 	personID, targetID := uuid.New(), uuid.New()
 	tests := []struct {
-		name      string
-		body      string
-		key       string
-		personErr error
-		storeErr  error
-		want      int
+		name     string
+		body     string
+		key      string
+		storeErr error
+		want     int
 	}{
 		{name: "missing key", body: `{"target_person_id":"` + targetID.String() + `"}`, want: http.StatusBadRequest},
 		{name: "invalid JSON", body: `{`, key: "key", want: http.StatusBadRequest},
 		{name: "missing target", body: `{}`, key: "key", want: http.StatusBadRequest},
 		{name: "zero target", body: `{"target_person_id":"00000000-0000-0000-0000-000000000000"}`, key: "key", want: http.StatusBadRequest},
 		{name: "source is target", body: `{"target_person_id":"` + personID.String() + `"}`, key: "key", want: http.StatusBadRequest},
-		{name: "missing person", body: `{"target_person_id":"` + targetID.String() + `"}`, key: "key", personErr: store.ErrNotFound, want: http.StatusNotFound},
 		{name: "store not found", body: `{"target_person_id":"` + targetID.String() + `"}`, key: "key", storeErr: store.ErrNotFound, want: http.StatusNotFound},
 		{name: "identity conflict", body: `{"target_person_id":"` + targetID.String() + `"}`, key: "key", storeErr: store.ErrIdentityConflict, want: http.StatusConflict},
 		{name: "idempotency conflict", body: `{"target_person_id":"` + targetID.String() + `"}`, key: "key", storeErr: store.ErrIdempotencyConflict, want: http.StatusConflict},
@@ -106,7 +105,6 @@ func TestHandler_identityMergeRejectsInvalidRequests(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &identityMergeStore{mergeErr: tt.storeErr}
-			s.apiPersonErr = tt.personErr
 			handler := NewHandler(s, testLogger(), testOptions())
 			res := serveIdentityMerge(t, handler, personID, tt.body, tt.key)
 			if res.Code != tt.want {
