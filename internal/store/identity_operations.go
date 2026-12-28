@@ -225,6 +225,16 @@ func (s *Store) ExecuteIdentityOperation(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return IdentityOperationResult{}, fmt.Errorf("load identity operation: %w", err)
 	}
+	switch input.Kind {
+	case IdentityOperationMerge, IdentityOperationSplit, IdentityOperationRename, IdentityOperationClaim:
+		for _, id := range []uuid.UUID{input.PersonID, input.TargetPersonID} {
+			if id != uuid.Nil {
+				if err := checkPersonAvailable(ctx, tx, id); err != nil {
+					return IdentityOperationResult{}, err
+				}
+			}
+		}
+	}
 
 	operation := IdentityOperation{
 		ID: uuid.New(), Kind: input.Kind, PersonID: input.PersonID,

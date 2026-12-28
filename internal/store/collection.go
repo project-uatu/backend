@@ -151,6 +151,9 @@ func (s *Store) enqueueCollectionJob(ctx context.Context, input CollectionJobInp
 		return CollectionJob{}, fmt.Errorf("begin collection enqueue: %w", err)
 	}
 	defer rollbackTx(ctx, tx, "collection enqueue", &enqueueErr)
+	if err := lockAvailablePerson(ctx, tx, input.PersonID); err != nil {
+		return CollectionJob{}, err
+	}
 	if input.IdempotencyKey != "" {
 		lockKey := fmt.Sprintf("%s:%s:%d:%s:%d:%s",
 			input.PersonID, input.ForgeInstanceID, len(input.SourceKey), input.SourceKey,
@@ -376,6 +379,9 @@ func (s *Store) bindIdempotencyKeyToActiveJob(ctx context.Context, input Collect
 		return CollectionJob{}, fmt.Errorf("begin active job idempotency binding: %w", err)
 	}
 	defer rollbackTx(ctx, tx, "active job idempotency binding", &bindErr)
+	if err := lockAvailablePerson(ctx, tx, input.PersonID); err != nil {
+		return CollectionJob{}, err
+	}
 	lockKey := fmt.Sprintf("%s:%s:%d:%s:%d:%s",
 		personID, forgeInstanceID, len(sourceKey), sourceKey, len(key), key)
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lockKey); err != nil {
@@ -606,6 +612,7 @@ func (s *Store) ClaimCollectionJobForSources(ctx context.Context, owner string, 
 		        AND attempts < max_attempts)
 		   OR (status = 'running' AND lease_expires_at <= now() AND attempts < max_attempts))
 		  AND (cardinality($1::text[]) = 0 OR source_key = ANY($1))
+		  AND NOT EXISTS (SELECT 1 FROM privacy_states ps WHERE ps.person_id = jobs.person_id AND ps.takedown_at IS NOT NULL)
 		ORDER BY GREATEST(due_at, COALESCE(retry_at, due_at),
 		                  COALESCE(rate_limit_reset_at, due_at)), created_at
 		LIMIT 1
@@ -802,6 +809,12 @@ func (s *Store) PersistCollectionPage(ctx context.Context, claim JobClaim, page 
 		return false, fmt.Errorf("begin collection page persistence: %w", err)
 	}
 	defer rollbackTx(ctx, tx, "collection page persistence", &persistErr)
+	if err := lockAvailablePerson(ctx, tx, claim.PersonID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, ErrLeaseLost
+		}
+		return false, err
+	}
 	if err := lockJobClaim(ctx, tx, claim.ID, claim.Token); err != nil {
 		return false, err
 	}

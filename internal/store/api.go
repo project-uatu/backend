@@ -359,6 +359,9 @@ func (s *Store) UpdatePersonIdentifiersForForge(ctx context.Context, personID uu
 	if !found {
 		return fmt.Errorf("person %s: %w", personID, ErrNotFound)
 	}
+	if err := checkPersonAvailable(ctx, tx, personID); err != nil {
+		return err
+	}
 	for _, item := range add {
 		if item.Kind != identity.KindLogin && item.Kind != identity.KindEmail {
 			return errors.New("API identifiers may only be logins or emails")
@@ -508,6 +511,7 @@ func (s *Store) ListAPIPersons(ctx context.Context, search string, after uuid.UU
 		SELECT p.id, p.display_name, p.created_at
 		FROM persons p
 		WHERE p.id > $1
+		  AND NOT EXISTS (SELECT 1 FROM privacy_states ps WHERE ps.person_id = p.id AND ps.takedown_at IS NOT NULL)
 		  AND ($2 = '' OR position(lower($2) in lower(COALESCE(p.display_name, ''))) > 0
 		       OR EXISTS (
 		           SELECT 1 FROM identity_assignments search_ia
@@ -547,7 +551,8 @@ func (s *Store) APIPersonByID(ctx context.Context, personID uuid.UUID) (APIPerso
 	err := s.db.QueryRow(ctx, `
 		SELECT p.id, p.display_name, p.created_at
 		FROM persons p
-		WHERE p.id = $1`, personID).
+		WHERE p.id = $1
+		  AND NOT EXISTS (SELECT 1 FROM privacy_states ps WHERE ps.person_id = p.id AND ps.takedown_at IS NOT NULL)`, personID).
 		Scan(&person.ID, &person.DisplayName, &person.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return APIPerson{}, fmt.Errorf("person %s: %w", personID, ErrNotFound)

@@ -84,6 +84,7 @@ func TestHandler_privacyTakedown(t *testing.T) {
 		t.Errorf("takedown input = %+v, want reason, policy and operation metadata", s.takedownInput)
 	}
 	s.takedownReplay = true
+	s.apiPersonErr = store.ErrNotFound
 	replay := servePrivacyTakedown(t, handler, personID, body, "takedown-1")
 	if replay.Code != http.StatusOK {
 		t.Errorf("takedown replay status = %d, want 200", replay.Code)
@@ -94,20 +95,18 @@ func TestHandler_privacyTakedownRejectsInvalidRequests(t *testing.T) {
 	personID := uuid.New()
 	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	tests := []struct {
-		name      string
-		body      string
-		key       string
-		personErr error
-		storeErr  error
-		want      int
+		name     string
+		body     string
+		key      string
+		storeErr error
+		want     int
 	}{
 		{name: "missing key", body: `{"reason":"requested removal"}`, want: http.StatusBadRequest},
 		{name: "invalid JSON", body: `{`, key: "key", want: http.StatusBadRequest},
 		{name: "missing reason", body: `{}`, key: "key", want: http.StatusBadRequest},
 		{name: "reason too long", body: `{"reason":"` + strings.Repeat("x", 501) + `"}`, key: "key", want: http.StatusBadRequest},
-		{name: "past legal hold", body: `{"reason":"requested removal","legal_hold_until":"` + past + `"}`, key: "key", want: http.StatusBadRequest},
+		{name: "past legal hold", body: `{"reason":"requested removal","legal_hold_until":"` + past + `"}`, key: "key", storeErr: store.ErrExpiredHold, want: http.StatusBadRequest},
 		{name: "negative retention", body: `{"reason":"requested removal","retention_policy":{"raw_days":-1}}`, key: "key", want: http.StatusBadRequest},
-		{name: "missing person", body: `{"reason":"requested removal"}`, key: "key", personErr: store.ErrNotFound, want: http.StatusNotFound},
 		{name: "store not found", body: `{"reason":"requested removal"}`, key: "key", storeErr: store.ErrNotFound, want: http.StatusNotFound},
 		{name: "privacy conflict", body: `{"reason":"requested removal"}`, key: "key", storeErr: store.ErrIdentityConflict, want: http.StatusConflict},
 		{name: "idempotency conflict", body: `{"reason":"requested removal"}`, key: "key", storeErr: store.ErrIdempotencyConflict, want: http.StatusConflict},
@@ -116,7 +115,6 @@ func TestHandler_privacyTakedownRejectsInvalidRequests(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &privacyTakedownStore{takedownErr: tt.storeErr}
-			s.apiPersonErr = tt.personErr
 			handler := NewHandler(s, testLogger(), testOptions())
 			res := servePrivacyTakedown(t, handler, personID, tt.body, tt.key)
 			if res.Code != tt.want {

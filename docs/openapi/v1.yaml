@@ -348,6 +348,9 @@ paths:
       description: >
         Hides current derived associations and cancels collection while preserving
         raw evidence under the configured retention policy and any legal hold.
+        Taken-down people are omitted from the roster. Ordinary person reads,
+        identifier updates and sync requests return 404. Replaying the original
+        takedown remains available after removal and after a hold expires.
       parameters:
         - $ref: "#/components/parameters/personID"
         - name: Idempotency-Key

@@ -14,6 +14,33 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Privacy state survives collection cancellation. The caller must serialize
+// with takedown before checking it (identity lock or a lock on the person).
+func checkPersonAvailable(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	var hidden bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM privacy_states WHERE person_id = $1 AND takedown_at IS NOT NULL
+	)`, id).Scan(&hidden); err != nil {
+		return fmt.Errorf("check person privacy state: %w", err)
+	}
+	if hidden {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Lock first, then check in a fresh read-committed snapshot. A takedown
+// waiting on this transaction will see and cancel any jobs it enqueues.
+func lockAvailablePerson(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT id FROM persons WHERE id = $1 FOR KEY SHARE`, id); err != nil {
+		return fmt.Errorf("lock person for collection: %w", err)
+	}
+	return checkPersonAvailable(ctx, tx, id)
+}
+
+// ErrExpiredHold indicates a new operation supplied a hold in the past.
+var ErrExpiredHold = errors.New("legal hold must be in the future")
+
 // PrivacyRetentionPolicy contains retention periods in days. Zero fields use
 // the ADR 0018 defaults when a submission omits them.
 type PrivacyRetentionPolicy struct {
@@ -128,6 +155,9 @@ func (s *Store) ExecutePrivacyTakedown(ctx context.Context, input PrivacyTakedow
 }
 
 func takedownPersonTx(ctx context.Context, tx pgx.Tx, input PrivacyTakedownInput, policy PrivacyRetentionPolicy, operation *IdentityOperation) (PrivacyTakedownResult, error) {
+	if input.LegalHoldUntil != nil && !input.LegalHoldUntil.After(operation.CreatedAt) {
+		return PrivacyTakedownResult{}, ErrExpiredHold
+	}
 	var existingTakedown *time.Time
 	err := tx.QueryRow(ctx, `SELECT takedown_at FROM privacy_states WHERE person_id = $1 FOR UPDATE`, input.PersonID).Scan(&existingTakedown)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
