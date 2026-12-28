@@ -51,6 +51,9 @@ Use the released container image,
 `ghcr.io/project-uatu/backend:latest`, to try Uatu without installing Go or
 building the backend. Follow [Running with Docker](#running-with-docker) below.
 
+GitHub logins allow only single internal hyphens between ASCII letters or
+digits, up to 39 characters in total.
+
 `collect octocat` resolves the immutable GitHub account ID, tracks the account,
 and runs a resumable public-history backfill from the account's creation date.
 The collector records authored issues and pull requests, reviews, releases in

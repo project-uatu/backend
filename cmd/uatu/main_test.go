@@ -25,6 +25,7 @@ func TestRun_usageErrors(t *testing.T) {
 		{name: "migrate with arguments", args: []string{"migrate", "now"}},
 		{name: "serve with arguments", args: []string{"serve", "octocat"}},
 		{name: "collect invalid login", args: []string{"collect", "-octocat"}},
+		{name: "collect consecutive hyphens", args: []string{"collect", "octo--cat"}},
 		{name: "collect invalid fallback login", args: []string{"collect"}, users: []string{"bad_login"}},
 		{name: "collect loop with users", args: []string{"collect", "--loop", "octocat"}},
 	}

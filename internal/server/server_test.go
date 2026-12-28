@@ -935,6 +935,7 @@ func TestHandler_createPersonSelectsForge(t *testing.T) {
 		{"Codeberg", `{"forge":"codeberg.org","login":"jane_doe-1"}`, http.StatusCreated, "forgejo"},
 		{"unknown forge", `{"forge":"git.example.com","login":"jane"}`, http.StatusBadRequest, ""},
 		{"login invalid for GitHub", `{"forge":"github.com","login":"jane.doe"}`, http.StatusBadRequest, ""},
+		{"consecutive GitHub hyphens", `{"forge":"github.com","login":"jane--doe"}`, http.StatusBadRequest, ""},
 		{"login invalid for GitLab", `{"forge":"gitlab.com","login":"-jane"}`, http.StatusBadRequest, ""},
 	}
 	for _, tt := range tests {
