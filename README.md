@@ -471,7 +471,8 @@ defines the contract it relies on:
   one otherwise, never falling back from a failing external database. A
   provisioned single instance is not highly available; use a managed database
   for HA. Back up and restore PostgreSQL itself (for example `pg_dump -Fc` and
-  `pg_restore`). Workers retry through database outages and leases recover
+  `pg_restore`). Follow the [backup inventory procedure](docs/backup-inventory.md)
+  for expiry, destruction receipts and restore eligibility. Workers retry through database outages and leases recover
   interrupted work.
 
 `test/e2e/run.sh` exercises this contract with plain manifests on a dedicated,
