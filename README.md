@@ -182,7 +182,9 @@ cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
 procedure supports matching schema versions 022 through 028 and requires independent
 evidence of the final revision. When upgrading a restore, retain the original
-backup ID, digest and capture time through approval. Schemas 026 through 028 support [verified identity
+backup ID, digest and capture time through approval. Reconciliation and final
+approval reject [out-of-order deletion batches](docs/restore.md#staged-deletion-drill).
+Schemas 026 through 028 support [verified identity
 moves](docs/restore.md#identity-moves) to a subsequently taken-down person.
 Ambiguous histories require a newer recovery point.
 This migration enables no automatic deletion.
