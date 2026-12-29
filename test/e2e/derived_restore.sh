@@ -124,7 +124,40 @@ reject_fault() {
     [[ $(sql -c 'SELECT admitted FROM privacy_runtime_status') == f ]]
     [[ $(sql -c 'SELECT verification_id FROM privacy_recovery_check') == "$verification" ]]
 }
-reject_fault reconcile
+# Swap two revisions without leaving a gap. On staging corrupt both copies
+# identically so equality with the authority cannot mask a missing order check.
+reject_order() {
+    local phase=$1 prerequisite=$2 dependent=$3 predicate=$4
+    local before after schema kind fault='' expected='invalid deletion stage order'
+    before=$(sql -c "SELECT revision FROM privacy_${prerequisite}_batches WHERE complete")
+    after=$(sql -c "SELECT min(revision) FROM privacy_${dependent}_batches WHERE $predicate")
+    [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ && $before -lt $after ]]
+    for schema in public uatu_authority; do
+        if [[ $schema == uatu_authority && $phase == approve ]]; then
+            continue
+        fi
+        for kind in "$prerequisite" "$dependent"; do
+            fault+="
+                ALTER TABLE $schema.privacy_${kind}_batches DISABLE TRIGGER protect_${kind}_batches;
+                UPDATE $schema.privacy_${kind}_batches
+                SET revision = CASE revision WHEN $before THEN $after ELSE $before END
+                WHERE revision IN ($before,$after);
+                ALTER TABLE $schema.privacy_${kind}_batches ENABLE TRIGGER protect_${kind}_batches;"
+        done
+    done
+    reject_fault "$phase"
+    # Swap back before testing the original data corruption case.
+    sql -c "$fault"
+}
+reject_stage_faults() {
+    case "$stage" in
+        partial) reject_order "$1" derived raw true ;;
+        mixed) reject_order "$1" derived audit "stage = 'minimize'" ;;
+        audit) reject_order "$1" raw audit "stage = 'expire'" ;;
+    esac
+    reject_fault "$1"
+}
+reject_stage_faults reconcile
 approve() {
     sql -v installation_id="$installation" -v revision="$revision" -v backup_id="$backup" \
         -v sha256="$digest" -v verification_id="$verification" -v instance_id="$instance" \
@@ -139,7 +172,7 @@ for copy in damaged clean; do
     instance=$(sql -c 'SELECT instance_id FROM privacy_database_instance')
     ticket=$(sql -c 'SELECT gen_random_uuid()')
     if [[ $copy == damaged ]]; then
-        reject_fault approve
+        reject_stage_faults approve
         [[ $(sql -c "SELECT count(*) FROM privacy_recovery_approvals WHERE ticket_id = '$ticket'") == 0 ]]
     else
         approve

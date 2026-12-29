@@ -46,6 +46,13 @@ BEGIN
         END IF;
     END IF;
     IF (SELECT max(version) FROM public.schema_migrations) >= 24 THEN
+        -- Compare ledger revisions, not timestamps or policy versions: a hold
+        -- and release can advance the policy between two valid stages.
+        IF EXISTS (SELECT 1 FROM public.privacy_raw_batches r
+                   WHERE NOT EXISTS (SELECT 1 FROM public.privacy_derived_batches d
+                                     WHERE d.person_id = r.person_id AND d.complete AND d.revision < r.revision)) THEN
+            RAISE EXCEPTION 'invalid deletion stage order';
+        END IF;
         IF EXISTS (SELECT 1 FROM public.raw_events e JOIN public.privacy_raw_removals r
                       ON r.category = 'event' AND (e.id = r.record_id OR
                          public.privacy_fingerprint(e.forge_instance_id,'event',e.external_id) = r.fingerprint))
@@ -72,6 +79,15 @@ BEGIN
         END IF;
     END IF;
     IF (SELECT max(version) FROM public.schema_migrations) >= 25 THEN
+        -- Minimization may precede raw completion. Expiration may not.
+        IF EXISTS (SELECT 1 FROM public.privacy_audit_batches a
+                   WHERE NOT EXISTS (SELECT 1 FROM public.privacy_derived_batches d
+                                     WHERE d.person_id = a.person_id AND d.complete AND d.revision < a.revision)
+                      OR (a.stage = 'expire' AND NOT EXISTS (
+                          SELECT 1 FROM public.privacy_raw_batches r
+                          WHERE r.person_id = a.person_id AND r.complete AND r.revision < a.revision))) THEN
+            RAISE EXCEPTION 'invalid deletion stage order';
+        END IF;
         IF EXISTS (SELECT 1 FROM public.privacy_audit_batches b
                       WHERE NOT EXISTS (SELECT 1 FROM public.privacy_audit_dispositions d
                                         WHERE d.operation_id = b.operation_id AND d.audit_id = b.operation_id))

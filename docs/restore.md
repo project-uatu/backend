@@ -291,6 +291,13 @@ shared case requires a fresh key after release. The completed audit case
 goes through the same restore and final approval checks as the audit drill.
 These tests use internal stage outcomes. No production deletion route is enabled.
 
+Both reconciliation and final approval verify stage order per person using
+ledger revisions. Every raw or audit batch requires an earlier derived
+completion. Audit minimization may precede raw completion, but expiration
+requires an earlier raw completion. Hold changes can advance the policy
+version between stages. If either check reports `invalid deletion stage order`,
+keep the copy offline and obtain a verified recovery point with intact history.
+
 ## Raw erasure drill
 
 With migration 024 and the same disposable cluster and environment:
