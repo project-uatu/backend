@@ -181,7 +181,8 @@ can identify historical owners after a merge or split. The local revision
 cannot establish whether a backup contains all subsequent decisions. Keep
 restores offline pending [reconciliation](docs/restore.md). The offline
 procedure supports matching schema versions 022 through 028 and requires independent
-evidence of the final revision. Schemas 026 through 028 support [verified identity
+evidence of the final revision. When upgrading a restore, retain the original
+backup ID, digest and capture time through approval. Schemas 026 through 028 support [verified identity
 moves](docs/restore.md#identity-moves) to a subsequently taken-down person.
 Ambiguous histories require a newer recovery point.
 This migration enables no automatic deletion.
