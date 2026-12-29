@@ -12,8 +12,7 @@ import (
 	"github.com/project-uatu/backend/internal/event"
 )
 
-// Keep destructive execution confined to disposable databases. The identity
-// operation serializes policy changes; the table locks also fence collectors
+// The identity operation serializes policy changes; the table locks fence collectors
 // which can update an original without changing any identity assignment.
 func eraseRawTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
 	if op.Kind != IdentityOperationDelete || limit < 1 || limit > 100 {

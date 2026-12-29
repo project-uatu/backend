@@ -10,31 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
-
-// Dispatch only in disposable tests. ExecuteIdentityOperation holds the
-// identity and person locks. Each stage rechecks the version, hold and clock.
-// A completion receipt survives later hold changes; never filter by version.
-func advanceDeletionTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
-	var derived, raw bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM privacy_derived_batches WHERE person_id = $1 AND complete),
-		       EXISTS (SELECT 1 FROM privacy_raw_batches WHERE person_id = $1 AND complete)`,
-		op.PersonID).Scan(&derived, &raw)
-	if err != nil {
-		return "", fmt.Errorf("read deletion progress: %w", err)
-	}
-	switch {
-	case raw && !derived:
-		return "review_required", nil
-	case !derived:
-		return cleanupDerivedTx(ctx, tx, op, version, limit)
-	case !raw:
-		return eraseRawTx(ctx, tx, op, version, limit)
-	default:
-		return retainAuditTx(ctx, tx, op, version, limit)
-	}
-}
 
 func checkDeletionBatch(t *testing.T, f identityNormalizationFixture, key string, version int64, limit int, want string, replay bool) {
 	t.Helper()
@@ -101,19 +78,100 @@ func TestStagedDeletionDrill(t *testing.T) {
 	restoreCleanup(t, f, "audit")
 }
 
-func TestStagedDeletionOutOfOrder(t *testing.T) {
+func TestStagedDeletionPreconditions(t *testing.T) {
 	f := newIdentityNormalizationFixture(t)
-	seedCleanupDrill(t, f, false, 366)
-	// Simulate a raw completion receipt without its derived prerequisite.
-	if _, err := f.s.db.Exec(t.Context(), `
-		INSERT INTO privacy_raw_batches (revision, installation_id, person_id, policy_version, operation_id, complete)
-		SELECT revision + 1, installation_id, $1, 1, gen_random_uuid(), true FROM privacy_installation`, f.person.ID); err != nil {
-		t.Fatal(err)
+	check := func(version int64, limit int, want error) {
+		t.Helper()
+		_, _, err := runCleanupDrill(t, f, "invalid", version, limit, "staged", advanceDeletionTx)
+		if !errors.Is(err, want) {
+			t.Fatalf("version=%d limit=%d: got %v, want %v", version, limit, err, want)
+		}
 	}
-	checkDeletionBatch(t, f, "inconsistent", 1, 100, "review_required", false)
-	if countRows(t, f.s, `SELECT count(*) FROM raw_events WHERE NOT EXISTS (SELECT 1 FROM privacy_derived_batches)
-		AND NOT EXISTS (SELECT 1 FROM privacy_audit_batches)`) != 1 {
-		t.Fatal("advanced deletion despite inconsistent receipts")
+	check(1, 100, ErrNotFound)
+	seedCleanupDrill(t, f, false, 366)
+	check(0, 100, ErrInvalidRetention)
+	check(1, 0, ErrInvalidRetention)
+	check(1, 101, ErrInvalidRetention)
+	check(2, 100, ErrIdentityConflict)
+	if countRows(t, f.s, `SELECT count(*) FROM identity_operations WHERE kind = 'delete'`) != 0 {
+		t.Fatal("rejected request consumed an operation key")
+	}
+	checkDeletionBatch(t, f, "invalid", 1, 100, "derived_complete", false)
+}
+
+func TestStagedDeletionConcurrentWriter(t *testing.T) {
+	ctx := t.Context()
+	f := newIdentityNormalizationFixture(t)
+	seedCleanupDrill(t, f, false, 91)
+	finishDerived(t, f, 1)
+	func() {
+		writer, err := f.s.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := writer.Rollback(ctx); err != nil {
+				t.Errorf("release writer: %v", err)
+			}
+		}()
+		// A collector can write the actor index without the identity lock.
+		if _, err := writer.Exec(ctx, `LOCK TABLE raw_event_actor_keys IN ROW EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		blocked := func(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '100ms'`); err != nil {
+				return "", err
+			}
+			return advanceDeletionTx(ctx, tx, op, version, limit)
+		}
+		_, _, err = runCleanupDrill(t, f, "retry", 1, 100, "staged", blocked)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("expected lock timeout, got %v", err)
+		}
+	}()
+	if countRows(t, f.s, `SELECT count(*) FROM raw_events WHERE NOT EXISTS (SELECT 1 FROM privacy_raw_batches)
+		AND NOT EXISTS (SELECT 1 FROM identity_operations WHERE idempotency_key = 'retry')`) != 1 {
+		t.Fatal("blocked deletion retained a receipt or erased the original")
+	}
+	checkDeletionBatch(t, f, "retry", 1, 100, "more", false)
+	checkDeletionBatch(t, f, "retry", 1, 100, "more", true)
+}
+
+func TestStagedDeletionOutOfOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		derived bool
+		insert  string
+	}{
+		{"partial raw", false, `INSERT INTO privacy_raw_batches
+			SELECT revision + 1, installation_id, $1, 1, gen_random_uuid(), false FROM privacy_installation`},
+		{"completed raw", false, `INSERT INTO privacy_raw_batches
+			SELECT revision + 1, installation_id, $1, 1, gen_random_uuid(), true FROM privacy_installation`},
+		{"minimization", false, `INSERT INTO privacy_audit_batches
+			SELECT revision + 1, installation_id, $1, 1, gen_random_uuid(), 'minimize' FROM privacy_installation`},
+		{"expiration", true, `INSERT INTO privacy_audit_batches
+			SELECT revision + 1, installation_id, $1, 1, gen_random_uuid(), 'expire' FROM privacy_installation`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIdentityNormalizationFixture(t)
+			seedCleanupDrill(t, f, false, 366)
+			if tc.derived {
+				finishDerived(t, f, 1)
+			}
+			if _, err := f.s.db.Exec(t.Context(), tc.insert, f.person.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := runCleanupDrill(t, f, "stale", 2, 100, "staged", advanceDeletionTx); !errors.Is(err, ErrIdentityConflict) {
+				t.Fatalf("stale version: %v", err)
+			}
+			before := countRows(t, f.s, `SELECT count(*) FROM privacy_revisions`)
+			checkDeletionBatch(t, f, "inconsistent", 1, 100, "review_required", false)
+			if countRows(t, f.s, `SELECT count(*) FROM privacy_revisions`) != before ||
+				countRows(t, f.s, `SELECT count(*) FROM raw_events`) != 1 {
+				t.Fatal("advanced deletion despite inconsistent receipts")
+			}
+		})
 	}
 }
 
