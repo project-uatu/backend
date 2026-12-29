@@ -110,5 +110,10 @@ func retainAuditTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, versio
 	if shared {
 		return "review_required", nil
 	}
+	// With no prior records left, only the new attempt needed minimization.
+	// A fresh key cannot bring the expiration deadline forward.
+	if !expire && tag.RowsAffected() == 1 {
+		return "early", nil
+	}
 	return result, nil
 }
