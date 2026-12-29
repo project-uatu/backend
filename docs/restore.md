@@ -282,10 +282,10 @@ With the same disposable environment as the derived cleanup drill, run:
 go test ./internal/store -count=1 -run '^(TestStagedDeletion.*|TestRawErasureShared)$' -v
 ```
 
-The test binary selects one stage per request from committed completion
+The private store function selects one stage per request from committed completion
 receipts under the identity and person locks. It checks deadlines, pauses
 between batches for a hold, rejects stale versions and stops for review
-when a raw completion lacks a derived receipt. Replaying an earlier key
+when any raw or audit batch lacks its prerequisite. Replaying an earlier key
 after release or audit expiration must return the original result. The
 shared case requires a fresh key after release. The completed audit case
 goes through the same restore and final approval checks as the audit drill.
@@ -306,7 +306,7 @@ With migration 024 and the same disposable cluster and environment:
 go test ./internal/store -count=1 -run '^TestRawErasure' -v
 ```
 
-The test binary fences writers with table locks and removes up to 100 events,
+The raw stage fences writers with table locks and removes up to 100 events,
 accounts or identity keys per transaction, including dependent rows. Pages
 prefer exclusive events. If a page contains both eligible and blocked shared
 originals, only the eligible removals commit; a later all-blocked page returns
@@ -333,7 +333,7 @@ With migration 026 and the same disposable PostgreSQL environment:
 go test ./internal/store -count=1 -run '^TestSharedCommit' -v
 ```
 
-Only the test binary creates replacements. The raw stage checks the stored
+Only disposable drills invoke replacement. The raw stage checks the stored
 actors against the index, active assignments and latest active generation.
 It requires one unambiguous author or co-author link per remaining person.
 Holds, other pending takedowns, conflicting history, unfinished normalization

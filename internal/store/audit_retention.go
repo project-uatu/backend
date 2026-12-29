@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Audit retention is available only to disposable drills. ExecuteIdentityOperation
-// holds the identity and person locks until the safe result has been written.
+// ExecuteIdentityOperation holds the identity and person locks until the
+// safe result has been written.
 func retainAuditTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
 	if op.Kind != IdentityOperationDelete || limit < 1 || limit > 100 {
 		return "", errors.New("invalid audit retention operation")

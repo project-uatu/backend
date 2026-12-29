@@ -250,11 +250,12 @@ records combined; one event can have multiple normalized versions and roles.
 Shared events retain the other contributors' links. Unresolved ownership
 requires review. The original evidence, identities and audit history remain.
 Policy replacement is blocked after cleanup starts. Hold changes remain
-available. A completed derived batch requires review until a raw-stage
-scheduler exists.
+available. The public deletion check still reports `review_required` after
+derived completion. Only the [staged deletion drill](docs/restore.md#staged-deletion-drill)
+invokes the store's private batch selector.
 
 Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
-Only the test binary can erase originals, source accounts and identity keys.
+Only disposable tests invoke erasure of originals, source accounts and identity keys.
 Collection skips events matching an erased source ID or normalized actor,
 including matches on another contributor's scan. Suppression fingerprints
 are restricted personal data. Holds protect shared originals. Bounded pages
