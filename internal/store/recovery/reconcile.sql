@@ -42,12 +42,14 @@ BEGIN
     -- Upgrade receipts are local migration audit records, but their purpose
     -- and ticket must agree across the two sides of a recovery. Instance IDs
     -- and authorization timestamps legitimately differ between databases.
-    IF (SELECT max(version) FROM public.schema_migrations) >= 28 AND (
-        EXISTS (SELECT installation_id,purpose,ticket_id FROM public.privacy_upgrade_authorizations
-                EXCEPT SELECT installation_id,purpose,ticket_id FROM uatu_authority.privacy_upgrade_authorizations)
-        OR EXISTS (SELECT installation_id,purpose,ticket_id FROM uatu_authority.privacy_upgrade_authorizations
-                   EXCEPT SELECT installation_id,purpose,ticket_id FROM public.privacy_upgrade_authorizations)) THEN
-        RAISE EXCEPTION 'upgrade authorization mismatch';
+    -- Plan the receipt query only on schemas that contain the tables.
+    IF (SELECT max(version) FROM public.schema_migrations) >= 28 THEN
+        IF EXISTS (SELECT installation_id,purpose,ticket_id FROM public.privacy_upgrade_authorizations
+                   EXCEPT SELECT installation_id,purpose,ticket_id FROM uatu_authority.privacy_upgrade_authorizations)
+           OR EXISTS (SELECT installation_id,purpose,ticket_id FROM uatu_authority.privacy_upgrade_authorizations
+                      EXCEPT SELECT installation_id,purpose,ticket_id FROM public.privacy_upgrade_authorizations) THEN
+            RAISE EXCEPTION 'upgrade authorization mismatch';
+        END IF;
     END IF;
     -- Both histories must be contiguous. An interrupted retry may already
     -- have committed the final revision, but may never rewrite its prefix.

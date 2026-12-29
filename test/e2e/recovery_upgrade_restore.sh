@@ -76,14 +76,40 @@ INSERT INTO schema_migrations (version,name,checksum)
 VALUES (:'version'::integer, :'name', :'checksum');
 SQL
 done
+captured=$(sql "$db" -c 'SELECT clock_timestamp()')
 pg_dump -Fc --no-privileges --schema=public -f "$work/base.dump" "$db"
+digest=$(shasum -a 256 "$work/base.dump" | cut -d' ' -f1)
+backup=$(sql "$db" -c 'SELECT gen_random_uuid()')
+installation=$(sql "$db" -c 'SELECT installation_id FROM privacy_installation')
+revision=$(sql "$db" -c 'SELECT revision FROM privacy_installation')
+sql "$db" -v id="$backup" -v captured="$captured" -v digest="$digest" <<'SQL'
+INSERT INTO privacy_backups (backup_id,chain_id,installation_id,revision,captured_at,sha256)
+SELECT :'id',:'id',installation_id,revision,:'captured',:'digest' FROM privacy_installation;
+SQL
+pg_dump -Fc --no-privileges --schema=public -f "$work/source.dump" "$db"
+
+reconcile() {
+    sql "$final" -v installation_id="$installation" -v revision="$revision" \
+        -v backup_id="$backup" -v sha256="${1:-$digest}" -f internal/store/recovery/reconcile.sql
+}
+stage() {
+    createdb "$final"
+    sql "$final" -c 'DROP SCHEMA public'
+    pg_restore --exit-on-error --no-owner --no-privileges -d "$final" "$1"
+    sql "$final" -c 'ALTER SCHEMA public RENAME TO uatu_authority;'
+    pg_restore --exit-on-error --no-owner --no-privileges -d "$final" "$2"
+}
+# Rehearse legacy reconciliation separately, before receipt tables exist.
+stage "$work/source.dump" "$work/base.dump"
+reconcile
+dropdb "$final"
 
 createdb "$candidate"
 createdb "$authority"
 sql "$candidate" -c 'DROP SCHEMA public'
 sql "$authority" -c 'DROP SCHEMA public'
 pg_restore --exit-on-error --no-owner --no-privileges -d "$candidate" "$work/base.dump"
-pg_restore --exit-on-error --no-owner --no-privileges -d "$authority" "$work/base.dump"
+pg_restore --exit-on-error --no-owner --no-privileges -d "$authority" "$work/source.dump"
 if UATU_DATABASE_URL="postgres://${PGUSER}@/${candidate}?host=${PGHOST}&sslmode=disable" \
     UATU_DB_SSLMODE=disable "$UATU_DRILL_BINARY" migrate >"$work/unapproved.log" 2>&1; then
     echo 'unapproved migration unexpectedly succeeded' >&2
@@ -99,27 +125,16 @@ check_fenced "$candidate"
 check_fenced "$authority"
 
 pg_dump -Fc --no-privileges --schema=public -f "$work/candidate.dump" "$candidate"
-digest=$(shasum -a 256 "$work/candidate.dump" | cut -d' ' -f1)
-backup=$(sql "$authority" -c 'SELECT gen_random_uuid()')
-installation=$(sql "$authority" -c 'SELECT installation_id FROM privacy_installation')
-revision=$(sql "$authority" -c 'SELECT revision FROM privacy_installation')
-captured=$(sql "$authority" -c 'SELECT clock_timestamp()')
-sql "$authority" -v id="$backup" -v captured="$captured" -v digest="$digest" <<'SQL'
-INSERT INTO privacy_backups (backup_id,chain_id,installation_id,revision,captured_at,sha256)
-SELECT :'id',:'id',installation_id,revision,:'captured',:'digest' FROM privacy_installation;
-SQL
+transfer_digest=$(shasum -a 256 "$work/candidate.dump" | cut -d' ' -f1)
 pg_dump -Fc --no-privileges --schema=public -f "$work/authority.dump" "$authority"
 
-createdb "$final"
-sql "$final" -c 'DROP SCHEMA public'
-pg_restore --exit-on-error --no-owner --no-privileges -d "$final" "$work/authority.dump"
-sql "$final" -c 'ALTER SCHEMA public RENAME TO uatu_authority;'
-pg_restore --exit-on-error --no-owner --no-privileges -d "$final" "$work/candidate.dump"
+stage "$work/authority.dump" "$work/candidate.dump"
+if reconcile "$transfer_digest" >"$work/reconcile.log" 2>&1; then
+    echo 'transfer digest unexpectedly accepted as original backup' >&2
+    exit 1
+fi
+grep -Fq 'recovery point, checksum or authority mismatch' "$work/reconcile.log"
 check_fenced "$final"
-reconcile() {
-    sql "$final" -v installation_id="$installation" -v revision="$revision" \
-        -v backup_id="$backup" -v sha256="$digest" -f internal/store/recovery/reconcile.sql
-}
 set_upgrade_ticket() {
     sql "$final" -v ticket="$1" <<'SQL'
 ALTER TABLE public.privacy_upgrade_authorizations DISABLE TRIGGER protect_upgrade_authorizations;
@@ -162,6 +177,7 @@ if approve "$candidate_ticket" >"$work/approval.log" 2>&1; then
 fi
 grep -Fq 'runtime remains fenced' "$work/approval.log"
 approve "$approval_ticket"
+[[ $(sql "$verified" -c "SELECT count(*) FROM privacy_backups WHERE backup_id = '$backup' AND sha256 = '$digest' AND captured_at = '$captured'") == 1 ]]
 [[ $(sql "$verified" -c 'SELECT admitted FROM privacy_runtime_status') == t ]]
 [[ $(sql "$verified" -c "SELECT count(*) FROM privacy_recovery_approvals WHERE ticket_id = '$approval_ticket'") == 1 ]]
 [[ $(sql "$verified" -c "SELECT count(*) FROM privacy_upgrade_authorizations WHERE purpose = 'recovery' AND ticket_id = '$candidate_ticket'") == 1 ]]

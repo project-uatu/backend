@@ -26,6 +26,12 @@ It does not implement staged erasure or establish that deletion is safe to enabl
    externally and securely dispose of it after verification. Do not use an
    asynchronous archive to fill unknown gaps.
 
+For a pre-027 upgrade, follow the [authorization procedure](#operator-approval)
+on isolated copies before staging. Verify each upgraded transfer archive
+separately. Keep `BACKUP_ID` and `VERIFIED_CANDIDATE_SHA256` tied to the
+original registered backup for both reconciliation and approval. Never reset
+its capture time or expiration by registering an upgraded dump as a new root.
+
 ## Reconcile in isolation
 
 Use a fresh disposable database owned by a dedicated recovery role. It must
@@ -220,11 +226,13 @@ UATU_DRILL_BINARY=/absolute/path/to/uatu PGUSER=postgres \
   bash test/e2e/recovery_upgrade_restore.sh
 ```
 
-The upgrade drill covers an unapproved schema-026 restore, live and recovery
-receipts, divergent-receipt rejection, repeated reconciliation, same-ticket
-rejection and approval on a fresh final instance. The drill creates and removes
-uniquely named databases.
-It dumps a synthetic
+The upgrade drill reconciles schema 026 before upgrade, then tests unauthorized
+migration, recovery enrollment, rejection of the transfer digest and divergent
+receipts, repeated reconciliation and distinct-ticket approval on a fresh
+instance. It checks the original backup ID, digest and capture time after
+approval. Go integration tests cover live enrollment.
+
+The `privacy_restore.sh` drill dumps a synthetic
 pre-existing deletion tombstone, advances the source with a takedown, hold
 and redaction, restores the old dump and tests stale authority, missing
 history, wrong digest, foreign installation, expiration, identity drift,
