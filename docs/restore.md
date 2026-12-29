@@ -274,6 +274,23 @@ The partial-hold case applies the same final-copy checks to raw erasure.
 Separate cases exercise shared evidence under hold, ambiguous attribution
 and transaction rollback.
 
+## Staged deletion drill
+
+With the same disposable environment as the derived cleanup drill, run:
+
+```sh
+go test ./internal/store -count=1 -run '^(TestStagedDeletion.*|TestRawErasureShared)$' -v
+```
+
+The test binary selects one stage per request from committed completion
+receipts under the identity and person locks. It checks deadlines, pauses
+between batches for a hold, rejects stale versions and stops for review
+when a raw completion lacks a derived receipt. Replaying an earlier key
+after release or audit expiration must return the original result. The
+shared case requires a fresh key after release. The completed audit case
+goes through the same restore and final approval checks as the audit drill.
+These tests use internal stage outcomes. No production deletion route is enabled.
+
 ## Raw erasure drill
 
 With migration 024 and the same disposable cluster and environment:

@@ -237,6 +237,8 @@ func TestRawErasureShared(t *testing.T) {
 	seedCleanupDrill(t, second, true, 91)
 	checkRaw(t, second, "held", 1, "held", false)
 	checkRaw(t, f, "shared", 1, "review_required", false)
+	checkDeletionBatch(t, second, "paused", 1, 100, "held", false)
+	checkDeletionBatch(t, f, "blocked", 1, 100, "review_required", false)
 	if countRows(t, f.s, `SELECT count(*) FROM event_people WHERE person_id = $1 AND EXISTS (SELECT 1 FROM raw_events)`, other.person.ID) != 1 {
 		t.Fatal("held original or contributor link lost")
 	}
@@ -245,8 +247,9 @@ func TestRawErasureShared(t *testing.T) {
 		RetentionChange{ExpectedVersion: 1, Reason: "case", ReleaseHold: &release}); err != nil {
 		t.Fatal(err)
 	}
-	finishDerived(t, second, 2)
-	checkRaw(t, f, "released", 1, "more", false)
+	checkDeletionBatch(t, second, "resume", 2, 100, "derived_complete", false)
+	checkDeletionBatch(t, f, "blocked", 1, 100, "review_required", true)
+	checkDeletionBatch(t, f, "released", 1, 100, "more", false)
 	checkRaw(t, f, "keys", 1, "more", false)
 	checkRaw(t, f, "done", 1, "raw_complete", false)
 	checkRaw(t, second, "other-keys", 2, "more", false)
