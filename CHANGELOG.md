@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.6.0](https://github.com/project-uatu/backend/compare/v0.5.0...v0.6.0) (2026-12-29)
+
+
+### Features
+
+* **api:** add private activity exports and audited downloads ([#102](https://github.com/project-uatu/backend/issues/102)) ([13117ad](https://github.com/project-uatu/backend/commit/13117ad24685a4c89d54ac93316d2a147cbf5107))
+* **api:** manage retention policies and legal holds after takedown ([#101](https://github.com/project-uatu/backend/issues/101)) ([ef4f8b9](https://github.com/project-uatu/backend/commit/ef4f8b9e64ba4ecd63697730efe497dfd15fb347))
+* **api:** redact profile names and revoke private exports ([#105](https://github.com/project-uatu/backend/issues/105)) ([dcca628](https://github.com/project-uatu/backend/commit/dcca628ef6be24644783e2d5d62de987572c8555))
+* **privacy:** schedule and audit non-destructive deletion checks ([#106](https://github.com/project-uatu/backend/issues/106)) ([b8d8b9a](https://github.com/project-uatu/backend/commit/b8d8b9ae6b492db49d995a21430600a5b3725e59))
+* **store:** fence logical restores until operator approval ([#114](https://github.com/project-uatu/backend/issues/114)) ([1416ead](https://github.com/project-uatu/backend/commit/1416ead3c92a32baa6d11ca77580d077ca23fffa))
+* **store:** minimize shared commits during raw erasure drills ([#112](https://github.com/project-uatu/backend/issues/112)) ([e221f2e](https://github.com/project-uatu/backend/commit/e221f2e1bb652f9961e55169710a02e5832a599c))
+* **store:** reconcile privacy decisions during offline restores ([#108](https://github.com/project-uatu/backend/issues/108)) ([68f1155](https://github.com/project-uatu/backend/commit/68f115527881f68eaa794c2e81cf8b831b4c85a7))
+* **store:** reconcile verified identity moves during offline recovery ([#113](https://github.com/project-uatu/backend/issues/113)) ([58daa35](https://github.com/project-uatu/backend/commit/58daa35b3876a0ac6650fe4efa0f7acc464c63aa))
+* **store:** record takedowns in a versioned privacy ledger ([#100](https://github.com/project-uatu/backend/issues/100)) ([8902f7d](https://github.com/project-uatu/backend/commit/8902f7d532deb6c307a497a51f23d765593fad6e))
+* **store:** require authorized recovery fence enrollment ([#120](https://github.com/project-uatu/backend/issues/120)) ([6c48127](https://github.com/project-uatu/backend/commit/6c48127e10fa8529b0b8376c090202fcf56debd8))
+* **store:** stage audit minimization and expiration ([#111](https://github.com/project-uatu/backend/issues/111)) ([83c1015](https://github.com/project-uatu/backend/commit/83c10151cc94f0241276922b0b070d53cbbe1f07))
+* **store:** stage derived cleanup and guard normalization replay ([#109](https://github.com/project-uatu/backend/issues/109)) ([48da547](https://github.com/project-uatu/backend/commit/48da547320be6ff7ca1e473687c3895ffde7d429))
+* **store:** stage raw erasure and suppress reingestion ([#110](https://github.com/project-uatu/backend/issues/110)) ([6035c6c](https://github.com/project-uatu/backend/commit/6035c6cbf41c85d1ea23908cfa9f1d28bfe811ed))
+* **store:** track backup chain expiration and destruction receipts ([#107](https://github.com/project-uatu/backend/issues/107)) ([312b412](https://github.com/project-uatu/backend/commit/312b412f4458aa2eae0efe4aefa9cf41560fafa9))
+
+
+### Bug Fixes
+
+* **api:** hide retired merge sources from person reads ([#104](https://github.com/project-uatu/backend/issues/104)) ([0391fd0](https://github.com/project-uatu/backend/commit/0391fd0023c432f42ecc73f47e9e69fed4b22ba7))
+* **privacy:** enforce takedowns across person reads and collection ([#97](https://github.com/project-uatu/backend/issues/97)) ([5673962](https://github.com/project-uatu/backend/commit/5673962ed324244a3a0f8aa0aee8e7b341aa6291))
+* **store:** preserve legacy recovery reconciliation ([#122](https://github.com/project-uatu/backend/issues/122)) ([60b43d3](https://github.com/project-uatu/backend/commit/60b43d32f04fc6c18cfe97b63400d4640165876f))
+* **store:** recheck erasure before approving a restored database ([#115](https://github.com/project-uatu/backend/issues/115)) ([90f39e1](https://github.com/project-uatu/backend/commit/90f39e1a0b21ac543e66572ddb51489971ac9e72))
+* **store:** require matching recovery upgrade receipts ([#121](https://github.com/project-uatu/backend/issues/121)) ([baac55d](https://github.com/project-uatu/backend/commit/baac55d9e20e6c65cc2a8fca3dc88cd42d669341))
+* **store:** verify deletion stage order during recovery ([#125](https://github.com/project-uatu/backend/issues/125)) ([a6bdf24](https://github.com/project-uatu/backend/commit/a6bdf24541e16fad73272c435b3da6aa537b2f1e))
+
 ## [0.5.0](https://github.com/project-uatu/backend/compare/v0.4.0...v0.5.0) (2026-12-28)
 
 
