@@ -6,9 +6,13 @@ This document covers repository maintenance and release automation.
 
 CI runs on pushes and pull requests. Go checks and the container build run only
 when Go source, files under `cmd/` or `internal/`, dependencies, SQL/migrations,
-test data, Docker inputs (`Dockerfile`, `.dockerignore`), lint configuration, or
+test data, `test/e2e/`, Docker inputs (`Dockerfile`, `.dockerignore`), lint configuration, or
 the CI workflow change. Markdown files are excluded. Documentation, ADRs, and
 release-only metadata changes skip those expensive checks.
+
+`test/e2e/privacy_ci.sh` runs the race suite with PostgreSQL 17 and enables
+the store's restore drills. The standalone privacy restore drill runs against
+the same temporary cluster. A failure in either step fails `test-build`.
 
 Keep **`go`** as the required branch-protection check. It always runs and succeeds
 only when change detection succeeds and the build/test job either succeeds or

@@ -610,9 +610,12 @@ go test -race ./...
 ```
 
 Store integration tests run against an isolated PostgreSQL database when
-`UATU_TEST_DATABASE_URL` is set; otherwise they are skipped. CI starts a
-dedicated PostgreSQL service for these tests. Never point the test variable at
-a development or production database.
+`UATU_TEST_DATABASE_URL` is set; otherwise they are skipped. Never point the
+test variable at a development or production database. To run the CI race
+suite and [restore drills](docs/restore.md#disposable-drill) locally, put
+PostgreSQL 17 server and client binaries and `shasum` on `PATH` and run
+`bash test/e2e/privacy_ci.sh` as a non-root user. It creates a temporary
+cluster on a private Unix socket and removes it on exit.
 
 ## License and contributing
 
