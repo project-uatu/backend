@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0](https://github.com/project-uatu/backend/compare/v0.6.0...v0.7.0) (2026-12-30)
+
+
+### Features
+
+* **api:** add gated authenticated deletion batches ([#130](https://github.com/project-uatu/backend/issues/130)) ([01e5a4a](https://github.com/project-uatu/backend/commit/01e5a4ad3c8c5475280295e23d90cc1bc85e4798))
+* **privacy:** enable opt-in staged deletion with restore verification ([#131](https://github.com/project-uatu/backend/issues/131)) ([1650075](https://github.com/project-uatu/backend/commit/1650075324c40440577570c5ac902995d2fc2856))
+* **store:** audit and replay staged deletion requests ([#128](https://github.com/project-uatu/backend/issues/128)) ([0b867ae](https://github.com/project-uatu/backend/commit/0b867ae3c3eed519e2889aca9104b52202948492))
+* **store:** select bounded deletion batches under lock ([#126](https://github.com/project-uatu/backend/issues/126)) ([da2da26](https://github.com/project-uatu/backend/commit/da2da26294589a5a30df4b478b7d1fbc7c967169))
+
 ## [0.6.0](https://github.com/project-uatu/backend/compare/v0.5.0...v0.6.0) (2026-12-29)
 
 
