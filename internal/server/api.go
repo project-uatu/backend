@@ -37,6 +37,7 @@ type apiStore interface {
 	ExecutePrivacyTakedown(context.Context, store.PrivacyTakedownInput) (store.PrivacyTakedownResult, bool, error)
 	PrivacyRetention(context.Context, uuid.UUID) (store.RetentionSchedule, error)
 	CheckPrivacyDeletion(context.Context, store.IdentityOperationInput, store.DeletionCheckRequest) (store.DeletionCheck, bool, error)
+	AdvancePrivacyDeletion(context.Context, store.IdentityOperationInput, store.DeletionRequest) (store.DeletionReceipt, bool, error)
 	RedactPrivacyCopies(context.Context, store.IdentityOperationInput, string) (store.RedactionResult, bool, error)
 	CreatePrivacyExport(context.Context, store.IdentityOperationInput, store.ExportRequest) (store.ExportReceipt, bool, error)
 	DownloadPrivacyExport(context.Context, store.IdentityOperationInput, uuid.UUID) ([]byte, string, error)

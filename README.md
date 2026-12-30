@@ -251,10 +251,10 @@ Shared events retain the other contributors' links. Unresolved ownership
 requires review. The original evidence, identities and audit history remain.
 Policy replacement is blocked after cleanup starts. Hold changes remain
 available. The public deletion check still reports `review_required` after
-derived completion. Only [disposable drills](docs/restore.md#staged-deletion-drill)
-call the audited store operation. It commits one batch and its receipt together.
-Reusing a check key for deletion is a conflict. The proposed `/deletions`
-route remains unavailable.
+derived completion. The [v1 contract](docs/openapi/v1.yaml) defines
+`POST /v1/persons/{id}/deletions` separately. Its handler is disabled in
+`uatu serve` pending recovery validation. The operation commits one batch
+and its receipt together. Reusing a check key for deletion is a conflict.
 
 Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
 Only disposable tests invoke erasure of originals, source accounts and identity keys.

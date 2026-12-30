@@ -71,7 +71,7 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 	registerAPI(mux, s, logger)
 	mux.HandleFunc("GET /v1/persons/{id}/coverage", coverageHandler(s, logger))
 	mux.HandleFunc("GET /v1/persons/{id}/counts", countsHandler(s, logger))
-	for _, pattern := range []string{
+	patterns := []string{
 		"/v1/persons",
 		"/v1/persons/{id}",
 		"/v1/persons/{id}/identity-claims",
@@ -94,7 +94,13 @@ func NewHandler(s apiStore, logger *slog.Logger, options Options) http.Handler {
 		"/v1/projects/contributors",
 		"/v1/jobs",
 		"/v1/jobs/{id}",
-	} {
+	}
+	if options.EnableDeletions {
+		const path = "/v1/persons/{id}/deletions"
+		mux.HandleFunc("POST "+path, deletionHandler(s, logger))
+		patterns = append(patterns, path)
+	}
+	for _, pattern := range patterns {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", apiRouteAllow(pattern))
 			writeError(w, r, logger, http.StatusMethodNotAllowed, "method not allowed")
@@ -114,6 +120,7 @@ func apiRouteAllow(pattern string) string {
 		return "GET, PATCH"
 	case "/v1/persons/{id}/identity-claims",
 		"/v1/persons/{id}/deletion-checks",
+		"/v1/persons/{id}/deletions",
 		"/v1/persons/{id}/redactions",
 		"/v1/persons/{id}/exports",
 		"/v1/persons/{id}/exports/{export_id}/downloads",

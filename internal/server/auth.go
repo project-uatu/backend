@@ -16,8 +16,9 @@ import (
 
 // Options configures access to the versioned API.
 type Options struct {
-	APIKey      string
-	CORSOrigins []string
+	APIKey          string
+	CORSOrigins     []string
+	EnableDeletions bool
 }
 
 type apiLogger interface {

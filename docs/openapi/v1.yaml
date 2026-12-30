@@ -169,6 +169,58 @@ paths:
           $ref: "#/components/responses/Error"
         default:
           $ref: "#/components/responses/Error"
+  /v1/persons/{id}/deletions:
+    post:
+      operationId: advancePrivacyDeletion
+      summary: Advance one bounded deletion batch for a taken-down person
+      description: |
+        Disabled by default (404). Requires an operator bearer token.
+        The server checks the policy version, holds and deadlines under lock.
+        The caller cannot select a stage, clock or batch size. Use a fresh key
+        per batch. A retry returns the original receipt even after policy changes
+        or audit expiration. Changing the request or reusing a key from a
+        different operation on this person returns 409. Responses use no-store.
+
+        Continue on more. After derived_complete wait for the raw deadline.
+        After raw_complete the audit evidence is minimized; wait for the audit
+        deadline. Complete means eligible audit details expired. Backup expiry
+        and destruction are separate. Pause on early or held and investigate
+        review_required before continuing. Every new attempt is audited.
+      parameters:
+        - $ref: "#/components/parameters/personID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: One nonblank key of at most 200 bytes, unique per person.
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason, expected_version]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Nonblank non-personal case reference of at most 500 bytes }
+                expected_version: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "201":
+          $ref: "#/components/responses/Deletion"
+        "200":
+          $ref: "#/components/responses/Deletion"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /v1/persons/{id}/retention:
     parameters:
       - $ref: "#/components/parameters/personID"
@@ -969,6 +1021,21 @@ components:
         maximum: 500
         default: 100
   responses:
+    Deletion:
+      description: Safe deletion receipt. A new attempt returns 201 and a replay returns 200.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [operation_id, outcome]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  outcome: { type: string, enum: [held, early, more, derived_complete, raw_complete, complete, review_required] }
     DeletionCheck:
       description: Recorded deadline observation. Inconsistent or unsupported state requires review.
       content:
