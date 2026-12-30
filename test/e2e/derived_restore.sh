@@ -54,6 +54,14 @@ for attempt in 1 2; do
             WHERE o.kind IN ('split','claim') OR o.idempotency_key = 'hold'") == t ]]
         continue
     fi
+    if [[ $stage == api ]]; then
+        [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_audit_batches WHERE stage = 'expire')
+            AND NOT EXISTS (SELECT 1 FROM raw_events)
+            AND NOT EXISTS (SELECT 1 FROM identity_keys)
+            AND NOT EXISTS (SELECT 1 FROM persons p JOIN privacy_states ps ON ps.person_id = p.id
+                            WHERE ps.takedown_at IS NOT NULL AND p.display_name IS NOT NULL)") == t ]]
+        continue
+    fi
     if [[ $stage == audit ]]; then
         [[ $(sql -c "SELECT EXISTS (SELECT 1 FROM privacy_audit_batches WHERE stage = 'expire')
             AND NOT EXISTS (SELECT 1 FROM privacy_held_names)
@@ -93,7 +101,10 @@ trap 'rm -rf "$work"; dropdb "$staging"' EXIT
 verification=$(sql -c 'SELECT verification_id FROM privacy_recovery_check WHERE repeated')
 [[ -n $verification ]]
 pg_dump -Fc --no-privileges --schema=public -f "$work/verified.dump" "$staging"
-if [[ $stage == shared ]]; then
+if [[ $stage == api ]]; then
+    fault="UPDATE persons SET display_name = 'resurrected' WHERE id IN (SELECT person_id FROM privacy_derived_batches)"
+    expected='derived cleanup differs or erased records remain'
+elif [[ $stage == shared ]]; then
     fault="UPDATE normalized_events SET title = 'resurrected'"
     expected='shared commit differs or contains restricted evidence'
 elif [[ $stage == audit || $stage == mixed ]]; then
@@ -165,6 +176,9 @@ approve() {
 }
 for copy in damaged clean; do
     db="${staging}_${copy}"
+    if [[ $stage == api && $copy == clean ]]; then
+        db="${schema}_approved"
+    fi
     createdb "$db"
     trap 'rm -rf "$work"; dropdb "$db"; dropdb "$staging"' EXIT
     sql -c 'DROP SCHEMA public'
@@ -178,7 +192,10 @@ for copy in damaged clean; do
         approve
         [[ $(sql -c 'SELECT admitted FROM privacy_runtime_status') == t ]]
     fi
-    dropdb "$db"
+    # The HTTP drill takes ownership of the approved copy for replay checks.
+    if [[ $stage != api || $copy != clean ]]; then
+        dropdb "$db"
+    fi
     trap 'rm -rf "$work"; dropdb "$staging"' EXIT
 done
 echo "Pre-backup $stage restore and approval drill passed"

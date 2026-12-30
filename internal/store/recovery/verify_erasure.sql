@@ -35,7 +35,8 @@ BEGIN
                       LEFT JOIN public.event_people ep ON ep.normalized_event_id = n.id
                       WHERE d.exclusive_owner OR ep.person_id = d.person_id)
            OR EXISTS (SELECT 1 FROM public.privacy_derived_batches b WHERE b.complete AND (
-               EXISTS (SELECT 1 FROM public.event_people WHERE person_id = b.person_id)
+               EXISTS (SELECT 1 FROM public.persons WHERE id = b.person_id AND display_name IS NOT NULL)
+               OR EXISTS (SELECT 1 FROM public.event_people WHERE person_id = b.person_id)
                OR EXISTS (SELECT 1 FROM public.contribution_counts WHERE person_id = b.person_id)
                OR EXISTS (SELECT 1 FROM public.jobs WHERE person_id = b.person_id)
                OR EXISTS (SELECT 1 FROM public.sync_runs WHERE person_id = b.person_id)

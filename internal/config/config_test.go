@@ -69,6 +69,19 @@ func TestLoad_readsEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoad_deletionOptIn(t *testing.T) {
+	for _, value := range []string{"", "false", "true", "1", "yes", "TRUE", " true "} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("UATU_ENABLE_DELETIONS", value)
+			cfg, err := Load()
+			invalid := value != "" && value != "false" && value != "true"
+			if (err != nil) != invalid || cfg.EnableDeletions != (value == "true") {
+				t.Fatalf("setting %q: enabled=%t, err=%v", value, cfg.EnableDeletions, err)
+			}
+		})
+	}
+}
+
 func TestLoad_defaultsDatabasePool(t *testing.T) {
 	t.Setenv("UATU_DATABASE_URL", "postgres://uatu@localhost/uatu")
 	t.Setenv("UATU_DB_SSLMODE", "")

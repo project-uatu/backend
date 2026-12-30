@@ -239,25 +239,56 @@ ledger version requires investigation.
 - `review_required`: investigate state mismatches, unsupported stages or
   out-of-order deadlines before proceeding.
 
-Checks record an audit operation only. No worker runs automatically. A due
-deadline does not establish that shared evidence can be erased. Destructive
-deletion remains disabled pending the [ADR 0019 restore drills](docs/adr/0019-privacy-recovery.md).
+Checks record an audit operation only. A due deadline does not establish
+that shared evidence can be erased.
+
+### Staged deletion
+
+**Off by default.** Before enabling irreversible cleanup, verify the
+[backup inventory](docs/backup-inventory.md), independent recovery authority
+and [restore procedure](docs/restore.md). Rehearse on a disposable cluster
+with `bash test/e2e/privacy_ci.sh`. A backup predating a destructive batch
+cannot be reconciled across that batch. Keep a lossless recovery source
+and capture a new verified recovery point after cleanup.
+
+Set `UATU_ENABLE_DELETIONS=true` on every `serve` replica and restart them.
+Anyone with the operator bearer key can then advance deletion. Keep the key
+on a trusted server. No worker runs automatically. Unset the flag and restart
+to disable new requests; committed batches cannot be undone.
+
+Send `POST /v1/persons/{id}/deletions` with the operator bearer token,
+`Content-Type: application/json`, a fresh `Idempotency-Key` and
+`{"expected_version":1,"reason":"case-42"}` using the current retention
+version and a non-personal case reference. The server selects one batch.
+It returns `201` with `data.operation_id` and `data.outcome`. After a timeout,
+retry with the same key and body to recover the original receipt (`200` on
+replay). Reusing a check key, changing the request or supplying a stale
+version returns `409`. Reload the schedule and verify the key before proceeding.
+
+| Outcome | Operator action |
+|---|---|
+| `more` | Continue with a fresh key, including any audit work due now. |
+| `derived_complete` | Wait for `raw_due`, then submit a fresh key. |
+| `raw_complete` | Audit evidence is minimized. Wait for `audit_due`. |
+| `early` or `held` | Recheck the retention schedule or hold before retrying. |
+| `review_required` | Stop and investigate. Eligible records may already have been processed. |
+| `complete` | Eligible audit details have expired. Track backup destruction separately. |
+
+Use the receipt and the current retention schedule to resume a case.
+The non-destructive check reports `review_required` after derived completion
+unless a hold is active. Restricted suppression records remain in place.
 
 Migration 023 records derived cleanup batches and prevents normalization from
-rebuilding removed actions. Only [isolated tests](docs/restore.md#derived-cleanup-drill)
-invoke cleanup. Each batch processes up to 100 raw event IDs or collection
-records combined; one event can have multiple normalized versions and roles.
+rebuilding removed actions. Each batch processes up to 100 raw event IDs,
+collection records or profile names combined; one event can have multiple
+normalized versions and roles. The opaque person ID remains for suppression.
 Shared events retain the other contributors' links. Unresolved ownership
 requires review. The original evidence, identities and audit history remain.
 Policy replacement is blocked after cleanup starts. Hold changes remain
-available. The public deletion check still reports `review_required` after
-derived completion. The [v1 contract](docs/openapi/v1.yaml) defines
-`POST /v1/persons/{id}/deletions` separately. Its handler is disabled in
-`uatu serve` pending recovery validation. The operation commits one batch
-and its receipt together. Reusing a check key for deletion is a conflict.
+available. The operation commits one batch and its receipt together.
 
 Migration 024 adds [raw erasure drills](docs/restore.md#raw-erasure-drill).
-Only disposable tests invoke erasure of originals, source accounts and identity keys.
+The raw stage removes eligible originals, source accounts and identity keys.
 Collection skips events matching an erased source ID or normalized actor,
 including matches on another contributor's scan. Suppression fingerprints
 are restricted personal data. Holds protect shared originals. Bounded pages
@@ -268,22 +299,21 @@ remaining event candidates are eligible. `review_required` never means
 
 Migration 025 adds an [audit retention drill](docs/restore.md#audit-retention-drill).
 After derived cleanup, the raw deadline (default 90 days from takedown)
-allows removal of free-text evidence and released held names. The drill
+allows removal of free-text evidence and released held names. The audit stage
 replaces operator, request and idempotency identifiers with fingerprints.
 After raw cleanup and the audit deadline (default 365 days), it also clears
 operator and request fingerprints and the audit timestamp. Restricted replay
 tombstones preserve the original safe response and prevent key reuse.
-For people with shared identity history, the drill processes independent
+For people with shared identity history, the audit stage processes independent
 privacy operations and leaves identity records intact for review.
-Production cleanup remains disabled. Allow time during migration for a
-unique index build on `identity_operations`.
+Allow time during migration for a unique index build on `identity_operations`.
 
 Migration 026 adds a [shared commit drill](docs/restore.md#shared-commit-drill).
 At the raw deadline, an unambiguously attributed shared commit can be
 replaced with a separate minimal version for each active contributor. Their
 timeline retains the source, time and role. Project names, URLs, commit
 hashes, titles and actor keys are omitted, so these entries do not appear
-in project listings. The drill erases the original in the same transaction.
+in project listings. The raw stage erases the original in the same transaction.
 Other shared event types with active contributors still require review.
 
 **Private export procedure (migration 019).** Use the operator bearer credential
@@ -406,6 +436,7 @@ curl -H "Authorization: Bearer $UATU_API_KEY" \
 | `UATU_ADDR` | `:3000` | HTTP listen address |
 | `UATU_HEALTH_ADDR` | `:3001` | `collect --loop` health listener address |
 | `UATU_API_KEY` | Required for `serve` | Operator bearer key; at least 32 bytes |
+| `UATU_ENABLE_DELETIONS` | `false` | Set exactly `true` to allow authenticated staged deletion in `serve` |
 | `UATU_CORS_ORIGINS` | Empty | Comma-separated exact HTTP(S) origins allowed by browser clients |
 | `UATU_USERS` | | Comma-separated GitHub users to track and collect |
 | `GITHUB_TOKEN` | Required for `collect` when GitHub is enabled | GitHub API token for identity refresh and public contribution counts |

@@ -24,7 +24,7 @@ type DeletionReceipt struct {
 }
 
 // AdvancePrivacyDeletion runs one bounded batch for an authenticated operator.
-// Only disposable tests call it until the recovery release checks pass.
+// The caller must authenticate the operator and explicitly enable deletion.
 func (s *Store) AdvancePrivacyDeletion(ctx context.Context, op IdentityOperationInput, req DeletionRequest) (DeletionReceipt, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()

@@ -16,7 +16,7 @@ import (
 	"github.com/project-uatu/backend/internal/event"
 )
 
-// The only caller of the destructive transaction is compiled into tests.
+// Exercise the derived stage in isolation with a test-controlled page size.
 func runDerivedDrill(t *testing.T, f identityNormalizationFixture, key string, version int64, limit int) (string, bool, error) {
 	t.Helper()
 	return runCleanupDrill(t, f, key, version, limit, "derived", cleanupDerivedTx)

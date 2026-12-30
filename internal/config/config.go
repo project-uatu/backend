@@ -23,6 +23,7 @@ type Config struct {
 	Address                string
 	HealthAddress          string
 	APIKey                 string
+	EnableDeletions        bool
 	CORSOrigins            []string
 	GitHubToken            string
 	// GitLabToken and CodebergToken are optional read-only tokens.
@@ -71,6 +72,10 @@ func Load() (Config, error) {
 	if apiKey != "" && (len(apiKey) < 32 || strings.ContainsAny(apiKey, " \t\r\n")) {
 		return Config{}, fmt.Errorf("UATU_API_KEY must be at least 32 bytes and contain no whitespace")
 	}
+	deletions := envOr("UATU_ENABLE_DELETIONS", "false")
+	if deletions != "true" && deletions != "false" {
+		return Config{}, fmt.Errorf("UATU_ENABLE_DELETIONS must be true or false")
+	}
 	corsOrigins, err := parseCORSOrigins(os.Getenv("UATU_CORS_ORIGINS"))
 	if err != nil {
 		return Config{}, err
@@ -94,6 +99,7 @@ func Load() (Config, error) {
 		Address:                envOr("UATU_ADDR", ":3000"),
 		HealthAddress:          envOr("UATU_HEALTH_ADDR", ":3001"),
 		APIKey:                 apiKey,
+		EnableDeletions:        deletions == "true",
 		CORSOrigins:            corsOrigins,
 		GitHubToken:            os.Getenv("GITHUB_TOKEN"),
 		GitLabToken:            os.Getenv("GITLAB_TOKEN"),
