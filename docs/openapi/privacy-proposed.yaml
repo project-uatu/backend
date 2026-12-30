@@ -25,6 +25,12 @@ paths:
         no-op for a hold, an early request or a completed stage. A replay never
         advances another batch. The operator scheduler uses a fresh key per batch.
         Clients cannot override the clock, request a later stage or bypass a hold.
+        After derived_complete, wait for the raw deadline. Continue on more,
+        including after raw exhaustion until due audit work finishes. On
+        raw_complete, audit evidence is minimized; wait for the audit deadline.
+        Complete means eligible audit details have expired, not that backups
+        have been destroyed. Stop on review_required and investigate. A new
+        attempt is itself subject to minimization or expiration when due.
       parameters:
         - $ref: ./v1.yaml#/components/parameters/personID
         - $ref: "#/components/parameters/key"

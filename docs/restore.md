@@ -279,7 +279,7 @@ and transaction rollback.
 With the same disposable environment as the derived cleanup drill, run:
 
 ```sh
-go test ./internal/store -count=1 -run '^(TestStagedDeletion.*|TestRawErasureShared)$' -v
+go test ./internal/store -count=1 -run '^(TestStagedDeletion.*|TestAdvancePrivacyDeletion.*|TestRawErasureShared)$' -v
 ```
 
 The private store function selects one stage per request from committed completion
@@ -289,7 +289,11 @@ when any raw or audit batch lacks its prerequisite. Replaying an earlier key
 after release or audit expiration must return the original result. The
 shared case requires a fresh key after release. The completed audit case
 goes through the same restore and final approval checks as the audit drill.
-These tests use internal stage outcomes. No production deletion route is enabled.
+The audited operation drill also tests concurrent retries, rollback on receipt
+failure and conflicts between deletion and observation keys. It checks that
+`raw_complete` waits for audit minimization and `complete` waits for expiration.
+The receipt retains only the operation ID and outcome. No production deletion
+route is enabled.
 
 Both reconciliation and final approval verify stage order per person using
 ledger revisions. Every raw or audit batch requires an earlier derived

@@ -4,16 +4,87 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
+// DeletionRequest binds one batch to the operator's observed retention policy.
+// The caller cannot select a stage, clock or batch size.
+type DeletionRequest DeletionCheckRequest
+
+// DeletionReceipt is the safe result retained after audit expiration.
+type DeletionReceipt struct {
+	OperationID uuid.UUID `json:"operation_id"`
+	Outcome     string    `json:"outcome"`
+}
+
+// AdvancePrivacyDeletion runs one bounded batch for an authenticated operator.
+// Only disposable tests call it until the recovery release checks pass.
+func (s *Store) AdvancePrivacyDeletion(ctx context.Context, op IdentityOperationInput, req DeletionRequest) (DeletionReceipt, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	req.Reason = strings.TrimSpace(req.Reason)
+	if req.ExpectedVersion < 1 || req.Reason == "" || len(req.Reason) > 500 || strings.ContainsRune(req.Reason, 0) ||
+		op.PersonID == uuid.Nil || op.TargetPersonID != uuid.Nil || (op.Kind != "" && op.Kind != IdentityOperationDelete) ||
+		strings.TrimSpace(op.Actor) == "" || strings.TrimSpace(op.RequestID) == "" {
+		return DeletionReceipt{}, false, ErrInvalidRetention
+	}
+	request, err := json.Marshal(req)
+	if err != nil {
+		return DeletionReceipt{}, false, fmt.Errorf("encode deletion request: %w", err)
+	}
+	op.Kind, op.Request, op.Evidence = IdentityOperationDelete, request, request
+	result, err := s.ExecuteIdentityOperation(ctx, op, func(ctx context.Context, tx pgx.Tx, operation *IdentityOperation) (json.RawMessage, error) {
+		outcome, err := advanceDeletionTx(ctx, tx, operation, req.ExpectedVersion, 100)
+		if err != nil {
+			return nil, err
+		}
+		// Raw exhaustion still leaves the audit work due at the raw deadline.
+		// Never tell a scheduler to pause before that work has finished.
+		switch outcome {
+		case "raw_complete":
+			outcome = "more"
+		case "audit_minimized":
+			outcome = "raw_complete"
+		case "audit_expired":
+			outcome = "complete"
+		}
+		receipt := DeletionReceipt{OperationID: operation.ID, Outcome: outcome}
+		if !receipt.validFor(operation.ID) {
+			return nil, errors.New("invalid deletion outcome")
+		}
+		return json.Marshal(receipt)
+	})
+	if err != nil {
+		return DeletionReceipt{}, false, err
+	}
+	var receipt DeletionReceipt
+	if err := json.Unmarshal(result.Operation.Result, &receipt); err != nil {
+		return DeletionReceipt{}, false, fmt.Errorf("decode deletion receipt: %w", err)
+	}
+	if !receipt.validFor(result.Operation.ID) {
+		return DeletionReceipt{}, false, errors.New("invalid deletion receipt")
+	}
+	return receipt, result.Replayed, nil
+}
+
+func (r DeletionReceipt) validFor(id uuid.UUID) bool {
+	switch r.Outcome {
+	case "held", "early", "more", "derived_complete", "raw_complete", "complete", "review_required":
+		return r.OperationID == id && id != uuid.Nil
+	default:
+		return false
+	}
+}
+
 // advanceDeletionTx selects one bounded stage under ExecuteIdentityOperation's
-// identity and person locks. Only the disposable drills invoke it. Each stage
-// checks its own deadline before writing, including after waiting for locks.
+// identity and person locks. Each stage checks its own deadline before
+// writing, including after waiting for locks.
 func advanceDeletionTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
 	if op.Kind != IdentityOperationDelete || op.TargetPersonID != uuid.Nil || version < 1 || limit < 1 || limit > 100 {
 		return "", ErrInvalidRetention
