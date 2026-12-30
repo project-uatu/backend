@@ -174,7 +174,8 @@ paths:
       operationId: advancePrivacyDeletion
       summary: Advance one bounded deletion batch for a taken-down person
       description: |
-        Disabled by default (404). Requires an operator bearer token.
+        Disabled by default (404). Requires UATU_ENABLE_DELETIONS=true on
+        the server and an operator bearer token.
         The server checks the policy version, holds and deadlines under lock.
         The caller cannot select a stage, clock or batch size. Use a fresh key
         per batch. A retry returns the original receipt even after policy changes

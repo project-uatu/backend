@@ -161,7 +161,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	defer db.Close()
 	handler := server.NewHandler(db, logger, server.Options{
-		APIKey: cfg.APIKey, CORSOrigins: cfg.CORSOrigins,
+		APIKey: cfg.APIKey, CORSOrigins: cfg.CORSOrigins, EnableDeletions: cfg.EnableDeletions,
 	})
 	return server.Run(ctx, cfg.Address, handler, logger)
 }

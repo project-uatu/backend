@@ -52,28 +52,25 @@ Three independent changes can start alongside #79:
   collector transactions. Test cancellation, error responses and rollback
   without interrupting valid collection.
 
-## 2. Complete the privacy lifecycle alongside collection fixes
+## 2. Privacy lifecycle
 
-[ADR 0018](adr/0018-privacy-lifecycle.md) covers the following work. Publish
-each operation's [OpenAPI contract](openapi/v1.yaml) first. Test operator
-authentication, idempotent replay, conflicting keys, safe errors and audit records.
+The private [v1 API](openapi/v1.yaml) implements [ADR 0018](adr/0018-privacy-lifecycle.md):
 
-1. [#75 Retention and deletion](https://github.com/project-uatu/backend/issues/75):
-   first define versioned deadlines, legal holds and durable tombstones with
-   #76. Then delete derived data and collection state before raw identities and
-   payloads. Test that normalization cannot rebuild deleted associations.
-2. [#76 Backups and restores](https://github.com/project-uatu/backend/issues/76):
-   follow [accepted ADR 0019](adr/0019-privacy-recovery.md) for post-backup
-   takedowns, shared evidence and conflicting legal holds.
-   Once the tombstone format is stable, implement backup expiry and a restore
-   runbook that reapplies current privacy decisions before serving traffic.
-   Rehearse pre-backup deletion, post-backup takedown and legal holds. Make a
-   successful restore drill a release condition for destructive deletion.
-3. [#74 Export and redaction](https://github.com/project-uatu/backend/issues/74)
-   can proceed in parallel. Deliver bounded JSON/CSV exports with audited
-   purpose, recipient, hash and separately authorized downloads. Then test
-   redaction of derived copies, preserving raw evidence. Exclude raw identity
-   keys, emails and payloads by default. Apply retention rules to artifacts.
+1. [#74 Export and redaction](https://github.com/project-uatu/backend/issues/74)
+   provides bounded exports, audited downloads, revocation and redaction.
+2. [#75 Retention and deletion](https://github.com/project-uatu/backend/issues/75)
+   provides versioned policies, legal holds, non-destructive checks and
+   [opt-in deletion batches](../README.md#staged-deletion). Operators schedule
+   requests and investigate ambiguous ownership and protected shared records.
+3. [#76 Backups and restores](https://github.com/project-uatu/backend/issues/76)
+   provides backup eligibility, destruction receipts, offline reconciliation
+   and instance approval under [ADR 0019](adr/0019-privacy-recovery.md) and
+   [ADR 0020](adr/0020-recovery-upgrade-fence.md). CI runs the
+   [restore drills](restore.md#staged-deletion-drill) before release.
+
+Operators remain responsible for backup destruction, external fencing and
+verification of the lossless recovery source. Public redistribution remains
+outside this phase under #77.
 
 ## 3. Deliver organization reads and measure their cost
 

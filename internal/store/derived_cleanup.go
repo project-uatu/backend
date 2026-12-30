@@ -26,6 +26,10 @@ var derivedCleanupSteps = []string{
 	`DELETE FROM checkpoints WHERE ctid IN (SELECT ctid FROM checkpoints WHERE person_id = $1 LIMIT $2)`,
 	`DELETE FROM known_repositories WHERE ctid IN (SELECT ctid FROM known_repositories WHERE person_id = $1 LIMIT $2)`,
 	`DELETE FROM contribution_counts WHERE id IN (SELECT id FROM contribution_counts WHERE person_id = $1 LIMIT $2)`,
+	// Keep the opaque person ID for suppression and replay. A prior redaction
+	// may already have removed the profile name.
+	`UPDATE persons SET display_name = NULL, updated_at = clock_timestamp()
+	 WHERE id IN (SELECT id FROM persons WHERE id = $1 AND display_name IS NOT NULL LIMIT $2)`,
 }
 
 type cleanupEvent struct {
@@ -99,8 +103,7 @@ func derivedPage(ctx context.Context, tx pgx.Tx, person uuid.UUID, limit int) ([
 	return page, false, nil
 }
 
-// cleanupDerivedTx is exercised only by the isolated drill. The caller must
-// hold the identity and person locks through ExecuteIdentityOperation.
+// The caller must hold the identity and person locks through ExecuteIdentityOperation.
 func cleanupDerivedTx(ctx context.Context, tx pgx.Tx, op *IdentityOperation, version int64, limit int) (string, error) {
 	if op.Kind != IdentityOperationDelete || limit < 1 || limit > 100 {
 		return "", errors.New("invalid derived cleanup operation")

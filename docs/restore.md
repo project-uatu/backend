@@ -3,7 +3,10 @@
 Use this procedure for matching schemas 022 through 028, PostgreSQL 17, one Uatu installation in
 `public`, and a complete logical backup. It requires the
 [backup inventory](backup-inventory.md) and [ADR 0019](adr/0019-privacy-recovery.md).
-It does not implement staged erasure or establish that deletion is safe to enable.
+Keep `UATU_ENABLE_DELETIONS` unset during recovery. Reconfirm the independent
+authority, eligible recovery points and operator access before re-enabling
+[staged deletion](../README.md#staged-deletion). Reconciliation never replays
+destructive operations against an older backup.
 
 ## Fence, identify and verify
 
@@ -250,13 +253,13 @@ Physical copies and older binaries still require external fencing.
 
 Schema 023 additionally checks that derived cleanup batches and event
 dispositions match exactly on both sides. It rejects a backup from before
-an erasure, or one that contains removed actions, links or collection state.
+an erasure, or one that contains removed actions, links, profile names or collection state.
 Use a newer verified recovery point if this check fails. Never clear the
 dispositions to force a restore.
 
 Use the same private PostgreSQL 17 socket and the `postgres` database for
 both settings. This test creates a random test schema and a separate
-disposable restore database. All cleanup calls run only in the test binary.
+disposable restore database. The drill does not require a running API.
 
 ```sh
 export UATU_DRILL_SOCKET=/absolute/path/to/private/socket-directory
@@ -292,8 +295,16 @@ goes through the same restore and final approval checks as the audit drill.
 The audited operation drill also tests concurrent retries, rollback on receipt
 failure and conflicts between deletion and observation keys. It checks that
 `raw_complete` waits for audit minimization and `complete` waits for expiration.
-The receipt retains only the operation ID and outcome. No production deletion
-route is enabled.
+The receipt retains only the operation ID and outcome.
+
+Run `go test ./internal/server -count=1 -run '^TestDeletionAPIRestore$' -v`
+with the same settings. This drill uses the authenticated HTTP handler in
+process, a synthetic overdue takedown and a private PostgreSQL schema. It
+checks a hold, release, revoked download, key conflicts and every batch
+through audit expiration. Both reconciliation and approval must reject a
+reintroduced profile name. On a separate approved copy it verifies old
+receipts, person and organization reads, worker claims, export revocation
+and suppression of re-normalization. The CI script runs both suites.
 
 Both reconciliation and final approval verify stage order per person using
 ledger revisions. Every raw or audit batch requires an earlier derived
@@ -327,7 +338,8 @@ Restrict access to `privacy_raw_removals`: installation-scoped SHA-256
 fingerprints permit matching and may identify guessed values. Keep this
 history with the recovery authority. Never use a raw completion receipt as
 proof of audit expiration or backup destruction. A retained shared original
-blocks completion. Production fencing remains unvalidated.
+blocks completion. Test the deployment's external fencing and recovery
+authority separately; the disposable cluster cannot verify either.
 
 ## Shared commit drill
 
@@ -337,8 +349,8 @@ With migration 026 and the same disposable PostgreSQL environment:
 go test ./internal/store -count=1 -run '^TestSharedCommit' -v
 ```
 
-Only disposable drills invoke replacement. The raw stage checks the stored
-actors against the index, active assignments and latest active generation.
+The raw stage checks the stored actors against the index, active assignments
+and latest active generation before replacing a shared commit.
 It requires one unambiguous author or co-author link per remaining person.
 Holds, other pending takedowns, conflicting history, unfinished normalization
 and unsupported event types block replacement. The existing all-owners-due
