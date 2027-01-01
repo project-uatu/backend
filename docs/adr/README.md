@@ -41,3 +41,4 @@ an ADR unless they change an architectural contract.
 | [0018: Privacy lifecycle, retention and deletion](0018-privacy-lifecycle.md) | Accepted |
 | [0019: Recover privacy decisions across database restores](0019-privacy-recovery.md) | Accepted |
 | [0020: Require trusted enrollment for recovery fence upgrades](0020-recovery-upgrade-fence.md) | Accepted |
+| [0021: Organization activity and person/project relationships](0021-organization-reads.md) | Proposed |
